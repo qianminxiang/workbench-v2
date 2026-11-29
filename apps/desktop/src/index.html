@@ -10,9 +10,6 @@
      设计 token 全部来自 tokens.css（原 25 个 --mech-* 变量已整体移除，
      暗色默认 data-theme、语音开关、扫描雷达装饰同步移除）。 */
   .shell { padding: 20px 24px 48px; max-width: 1280px; margin: 0 auto; }
-  .top { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
-  .top h1 { font-size: 17px; margin: 0; font-weight: 600; }
-  .top-right { display: flex; align-items: center; gap: 12px; }
   .kanban { display: grid; grid-template-columns: repeat(3, minmax(280px, 1fr)); gap: 16px; }
   .kanban .panel { margin-bottom: 0; }
   .kanban .card { margin-bottom: 8px; display: flex; gap: 8px; }
@@ -70,20 +67,18 @@
 <div class="shell">
 
   <!-- 顶部：通知中心（v3.4.0 用户标注处理：页内 h1 标题删除；v2.3.0：语音播报总开关与语音包开关已随语音体系整体移除） -->
-  <div class="top">
-    <div class="top-right">
-      <!-- v2.2 通知中心（UI 规范 7.5）：字幕队列溢出/历史通知入口 -->
-      <button id="nc-btn" aria-label="通知中心" aria-expanded="false" title="通知中心">
-        <svg class="ico" aria-hidden="true"><use href="#ic-bell"/></svg>
-        <span class="nc-badge" id="nc-badge" hidden>0</span>
-        <div class="nc-panel" id="nc-panel" hidden></div>
-      </button>
-    </div>
-  </div>
-
-  <!-- v2.2 FR-5 首行滚动字幕（UI 规范第六章）：替代 v2.1 两条 banner。
-       队列空时整条隐藏不留空白带；滚动容器对读屏 aria-hidden，播报走下方 aria-live 区。 -->
+  <!-- 2026-11-29 用户标注（图）：铃铛图标移到「通知」标签前面，不再单独占一行。
+       实现：原 .top 独立行删除，通知中心按钮移入滚动字幕条最左（「通知」channel 标签前），
+       与字幕同排。marquee-bar 隐藏时整行隐藏，铃铛随行（无通知时无铃铛，符合
+       「队列空时整条隐藏不留空白带」的既有口径）。nc-btn/nc-badge/nc-panel ID 与
+       事件绑定（app.js bindView 外的顶层绑定）全部不动。 -->
   <div id="marquee-bar" hidden>
+    <!-- v2.2 通知中心（UI 规范 7.5）：字幕队列溢出/历史通知入口 -->
+    <button id="nc-btn" aria-label="通知中心" aria-expanded="false" title="通知中心">
+      <svg class="ico" aria-hidden="true"><use href="#ic-bell"/></svg>
+      <span class="nc-badge" id="nc-badge" hidden>0</span>
+      <div class="nc-panel" id="nc-panel" hidden></div>
+    </button>
     <span class="mq-channel" aria-hidden="true">通知<span class="mq-alert-badge" id="mq-alert-badge" hidden>▲</span></span>
     <div class="mq-viewport" id="mq-viewport" tabindex="0" role="button" aria-label="展开当前通知详情">
       <div class="mq-track" id="mq-track" aria-hidden="true"></div>

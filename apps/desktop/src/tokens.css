@@ -602,9 +602,12 @@ tr:hover td { background: color-mix(in srgb, var(--bg-card) 94%, var(--border-de
 @keyframes marquee-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.1; } }
 .mq-channel {
   flex: none; display: inline-flex; align-items: center; gap: 4px;
-  padding-left: 16px; font-family: var(--font-mono); font-size: 10px;
+  /* 2026-11-29 铃铛移到本标签前面（同排），左侧距由铃铛的 margin 提供，16px 收窄 */
+  padding-left: 2px; font-family: var(--font-mono); font-size: 10px;
   letter-spacing: 1px; color: var(--text-3);
 }
+/* 2026-11-29 用户标注：铃铛不再单独占一行，移入字幕条最左、位于「通知」标签前 */
+#marquee-bar #nc-btn { flex: none; margin: 0 2px 0 6px; }
 .mq-alert-badge { color: var(--warn-red); font-size: 12px; font-weight: 700; }
 .mq-viewport {
   flex: 1; min-width: 0; height: var(--marquee-height); position: relative; overflow: hidden;
