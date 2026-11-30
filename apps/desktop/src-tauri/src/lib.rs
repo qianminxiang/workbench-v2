@@ -1082,6 +1082,13 @@ fn intel_set_verdict(
         "excluded" => intel::Relevance::Excluded,
         _ => return Err(format!("非法判定值: {}", verdict)),
     };
+    // 2026-11-30 改版（用户拍板）：「标记无关」升级为项目级消除——excluded 时
+    // 把整项目加入排除名单（所有版块不再显示 + 后续抓取默认忽略），
+    // 而非仅改单条。core/suspect 保持单条改判语义。
+    if v == intel::Relevance::Excluded {
+        let project_key = wb_core::intel_store::split_project_key(&key).0.to_string();
+        intel::exclude_project(&mut state, &project_key);
+    }
     if !intel::set_verdict(&mut state, &key, v) {
         return Err("条目不存在".to_string());
     }
@@ -1356,6 +1363,27 @@ fn todo_backfill(paths: State<Mutex<AppPaths>>) -> Result<serde_json::Value, Str
     serde_json::to_value(&report).map_err(|e| e.to_string())
 }
 
+/// 2026-11-30 改版（用户拍板）：一次性清空现有全部待办——「原待办项目里的所有内容清空」。
+/// 走软删除（deleted_at 打标），不物理删行：与既有口径一致（业务表统一增补
+/// deleted_at，见 store.rs SCHEMA_V1 注释），可回滚、可审计。
+/// 清空后待办功能照常可用（todo_create 照常插入新行）。
+#[tauri::command]
+fn todo_clear(paths: State<Mutex<AppPaths>>) -> Result<serde_json::Value, String> {
+    let paths = paths.lock().unwrap();
+    let store = open_store(&paths)?;
+    let conn = store.conn();
+    let ts = wb_core::store::now_iso_pub();
+    let n = conn
+        .execute(
+            "UPDATE work_item
+                SET deleted_at = ?1, updated_at = ?1, updated_by = 'ui-todo-clear'
+              WHERE deleted_at IS NULL AND archived_at IS NULL AND board_code = 'prj'",
+            rusqlite::params![ts],
+        )
+        .map_err(|e| err_string(e.into()))?;
+    Ok(serde_json::json!({ "cleared": n }))
+}
+
 /// v3.4.0 · W3：数据目录绝对路径。附件缩略/预览走 asset 协议时必须用绝对路径拼接
 /// （`storage_path` 是相对数据目录的路径，架构 §3.2）；前端不从 path 插件取，
 /// 与 Store 根目录单一来源同源，避免两处目录不一致。
@@ -1518,8 +1546,10 @@ fn intel_projects_get(
 ) -> Result<serde_json::Value, String> {
     let paths = paths.lock().unwrap();
     let store = open_store(&paths)?;
+    // 2026-11-30 改版：项目级排除名单随读取传入（IntelState 持久化于 intel_state.json）。
+    let excluded = load_intel(&paths).excluded_projects;
     let payload =
-        intel_payload::project_list_payload(&store, stage.as_deref(), limit.unwrap_or(0))
+        intel_payload::project_list_payload(&store, stage.as_deref(), limit.unwrap_or(0), &excluded)
             .map_err(err_string)?;
     let mut v = serde_json::to_value(&payload).map_err(|e| e.to_string())?;
     if let Some(arr) = v.get_mut("projects").and_then(|p| p.as_array_mut()) {
@@ -1540,7 +1570,8 @@ fn intel_project_get(
 ) -> Result<serde_json::Value, String> {
     let paths = paths.lock().unwrap();
     let store = open_store(&paths)?;
-    match intel_payload::project_detail_payload(&store, key.trim()).map_err(err_string)? {
+    let excluded = load_intel(&paths).excluded_projects;
+    match intel_payload::project_detail_payload(&store, key.trim(), &excluded).map_err(err_string)? {
         Some(p) => {
             let mut v = serde_json::to_value(&p).map_err(|e| e.to_string())?;
             if let Some(obj) = v.as_object_mut() {
@@ -1563,8 +1594,10 @@ fn intel_project_get(
 // （与 `wbd manual` CLI 同一份实现，桌面/命令行不各写一套）。
 
 /// 公告侧聚合卡 → 查重/疑似关联用的最小候选信息（引擎键 + 名称 + 采购人 + 编号 + 公告数）。
-fn announcement_candidates(store: &Store) -> Result<Vec<intel_manual::AnnouncementCandidate>, StoreError> {
-    let payload = intel_payload::project_list_payload(store, None, 0)?;
+/// 2026-11-30 改版：查重/疑似关联候选同样跳过被排除项目（彻底隐藏口径）。
+fn announcement_candidates(store: &Store, paths: &AppPaths) -> Result<Vec<intel_manual::AnnouncementCandidate>, StoreError> {
+    let excluded = load_intel(paths).excluded_projects;
+    let payload = intel_payload::project_list_payload(store, None, 0, &excluded)?;
     Ok(payload
         .projects
         .iter()
@@ -1621,7 +1654,9 @@ fn manual_project_create(
         expect_method,
     };
     // 查重范围 = 引擎已聚合的全部公告项目（与 CLI 不同：CLI 只传手动档案库本身）
-    let payload = intel_payload::project_list_payload(&store, None, 0).map_err(err_string)?;
+    // 2026-11-30 改版：查重候选跳过被排除项目（彻底隐藏口径）。
+    let excluded = load_intel(&paths).excluded_projects;
+    let payload = intel_payload::project_list_payload(&store, None, 0, &excluded).map_err(err_string)?;
     let keys: Vec<(String, String)> = payload
         .projects
         .iter()
@@ -1687,7 +1722,7 @@ fn manual_project_links(
 ) -> Result<serde_json::Value, String> {
     let paths = paths.lock().unwrap();
     let store = open_store(&paths)?;
-    let candidates = announcement_candidates(&store).map_err(err_string)?;
+    let candidates = announcement_candidates(&store, &paths).map_err(err_string)?;
     intel_manual::detect_suspected_links(&store, &candidates, None).map_err(err_string)?;
     let links = intel_manual::links_of(&store, manual_id.trim(), pending_only.unwrap_or(true))
         .map_err(err_string)?;
@@ -2090,6 +2125,8 @@ pub fn run() {
             todo_list,
             todo_create,
             todo_backfill,
+            // 2026-11-30 改版（用户拍板）：一次性清空现有全部待办，之后待办功能照常可用。
+            todo_clear,
             data_dir_path,
         ])
         // B7：点关闭 = 最小化到托盘，晨报仍从托盘送达；
@@ -2130,6 +2167,18 @@ pub fn run() {
                     }
                 }
                 Err(e) => eprintln!("[v3.3.1 清洗] 打开库失败：{e}"),
+            }
+
+            // ── 2026-11-30 改版 · 启动期一次性清空存量待办（用户拍板）──
+            // 幂等：sync_state 标记防重，只清一次；之后 todo_create 照常可用。
+            // 失败不阻断启动，但日志可见。
+            match open_store(&AppPaths { data_dir: data_dir.clone() }) {
+                Ok(store) => match wb_core::intel_clean::clear_todos_once(&store) {
+                    Ok((true, n)) => eprintln!("[待办清空] 已软删除 {n} 条存量待办（一次性）"),
+                    Ok((false, _)) => {}
+                    Err(e) => eprintln!("[待办清空] 失败：{e}"),
+                },
+                Err(e) => eprintln!("[待办清空] 打开库失败：{e}"),
             }
 
             // ── 托盘菜单（P0-2 缺失项：此前完全没有构建） ──

@@ -223,6 +223,31 @@ pub fn run_v331_startup(store: &Store) -> Vec<Result<CleanReport, StoreError>> {
     )]
 }
 
+/// 2026-11-30 改版（用户拍板）：启动期一次性清空全部存量待办——
+/// 「原待办项目里的所有内容清空，之后待办功能照常可用」。
+/// 走软删除（deleted_at 打标，不物理删行），`sync_state` 标记防重（只清一次，
+/// 用户新建的待办不受影响）。幂等：标记已存在时直接返回 executed=false。
+pub fn clear_todos_once(store: &Store) -> Result<(bool, usize), StoreError> {
+    let flag = "todo_clear:2026-11-30".to_string();
+    if state_get(store, &flag)?.is_some() {
+        return Ok((false, 0));
+    }
+    let ts = crate::store::now_iso_pub();
+    let guard = store.begin_write("todo-clear")?;
+    let n = guard.conn().execute(
+        "UPDATE work_item
+            SET deleted_at = ?1, updated_at = ?1, updated_by = 'startup-todo-clear'
+          WHERE deleted_at IS NULL AND archived_at IS NULL AND board_code = 'prj'",
+        params![ts],
+    )?;
+    guard.conn().execute(
+        "INSERT INTO sync_state (k, v) VALUES (?1, ?2)
+         ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+        params![flag, ts],
+    )?;
+    Ok((true, n))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

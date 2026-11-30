@@ -257,7 +257,7 @@ function viewIntel() {
 function viewProject() {
   return window.__PV
     ? window.__PV.view()
-    : `<div class="panel"><div class="empty">任务版块未加载（project-views.js 缺失）。</div></div>`;
+    : `<div class="panel"><div class="empty">跟踪版块未加载（project-views.js 缺失）。</div></div>`;
 }
 
 /** v3.4.0 · W5 待办版块调度（与 viewProject 同构）：本体在 todo-views.js（window.__TV）。 */
@@ -272,7 +272,7 @@ function viewTodo() {
 function viewIntelSites() {
   const d = state.intel;
   if (!d) {
-    return `<div class="empty">跟踪数据加载失败（离线或数据库异常）。<br>
+    return `<div class="empty">招标数据加载失败（离线或数据库异常）。<br>
       <button class="btn" id="intel-refresh">${ICO("refresh")}重试</button></div>`;
   }
   const cov = d.coverage || {};
@@ -730,7 +730,7 @@ function viewSettings() {
 
       <!-- ② 情报采集（源站状态 + 抖音舆情巡检小闭环） -->
       <div class="set-card" data-set="intel">
-        <div class="set-card__head">② 跟踪采集<span class="set-card__no">源站状态</span></div>
+        <div class="set-card__head">② 招标采集<span class="set-card__no">源站状态</span></div>
         ${viewIntelSites()}
         <!-- v3.4.0 抖音舆情巡检（免费通道）：六节名称与顺序不动（§4.1），纯加行；
              模块缺失（老构建）时整块不渲染，零残留。 -->
@@ -1641,7 +1641,7 @@ $("#nav").addEventListener("click", async (e) => {
         title: "晨报待补发",
         text: `◆ 有未送达的晨报（${pending.pending_date || ""}），可点击查看`,
         // W8 退役清理：晨报入口已下掉，动作深链到任务版块（arch §2.2）
-        action: { label: "去任务版块", run: () => gotoView("project") },
+        action: { label: "去跟踪版块", run: () => gotoView("project") },
       });
     }
   } catch (_) { /* 无记录即正常 */ }
@@ -1700,7 +1700,7 @@ async function bindShellEvents() {
       title: "晨报待补发",
       text: `◆ 有未送达的晨报（${dt}），可点击查看`,
       // W8 退役清理：晨报入口已下掉，动作深链到任务版块（arch §2.2）
-      action: { label: "去任务版块", run: () => gotoView("project") },
+      action: { label: "去跟踪版块", run: () => gotoView("project") },
     });
   });
 
@@ -1721,7 +1721,7 @@ async function bindShellEvents() {
         ? `◆ 检测到版本更新 ${d.version_from || "?"} → ${d.version_to || "?"}，晨报已即时送达`
         : `◆ 今日晨报已送达，可点击查看`,
       // W8 退役清理：晨报入口已下掉，动作深链到任务版块（arch §2.2）
-      action: { label: "去任务版块", run: () => gotoView("project") },
+      action: { label: "去跟踪版块", run: () => gotoView("project") },
     });
   });
 
@@ -1769,9 +1769,9 @@ async function bindShellEvents() {
       key: `intel-${d.manual ? "manual-" : ""}${new Date().toISOString().slice(0, 10)}`,
       level: d.failed > 0 ? "normal" : "normal",
       severe: false,
-      title: "项目跟踪已更新",
-      text: `◆ ${d.summary || "跟踪数据采集完成"}`,
-      action: { label: "查看跟踪", run: async () => { await loadIntel(); gotoView("intel"); } },
+      title: "招标数据已更新",
+      text: `◆ ${d.summary || "招标数据采集完成"}`,
+      action: { label: "查看招标", run: async () => { await loadIntel(); gotoView("intel"); } },
     });
     if (state.view === "intel") { loadIntel().then(() => render("reflow")); }
   });

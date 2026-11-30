@@ -590,6 +590,7 @@ pub fn project_list_payload(
     store: &Store,
     stage: Option<&str>,
     limit: usize,
+    excluded_projects: &std::collections::BTreeSet<String>,
 ) -> Result<ProjectListPayload, StoreError> {
     let filter = match stage.map(|s| s.trim()).unwrap_or("") {
         "" => None,
@@ -601,6 +602,11 @@ pub fn project_list_payload(
     };
 
     let rows = load_announcements(store)?;
+    // 2026-11-30 改版：项目级排除——被排除项目的卡不进列表（所有版块彻底隐藏）。
+    let rows: Vec<AnnRow> = rows
+        .into_iter()
+        .filter(|r| !excluded_projects.iter().any(|p| r.engine_key.starts_with(p.as_str())))
+        .collect();
     // 按聚合键重新分组：规格 §2 —— 采购人 + 项目名归一
     let mut groups: BTreeMap<String, Vec<AnnRow>> = BTreeMap::new();
     let mut group_key_of: BTreeMap<String, AggKey> = BTreeMap::new();
@@ -782,12 +788,24 @@ fn merge_basis_items(key: &AggKey, stripped: &[String], ann_count: usize, source
 ///
 /// `agg_key` 可以是聚合键（`k:...`），也可以是引擎项目键（`code:`/`fp:`/`body:`）——
 /// 前者走规格口径的分组，后者退回按该引擎项目单读（保持 CLI/Tauri 两端的既有用法）。
-pub fn project_detail_payload(store: &Store, agg_key: &str) -> Result<Option<ProjectDetailPayload>, StoreError> {
+pub fn project_detail_payload(store: &Store, agg_key: &str, excluded_projects: &std::collections::BTreeSet<String>) -> Result<Option<ProjectDetailPayload>, StoreError> {
     let key_str = agg_key.trim();
     if key_str.is_empty() {
         return Ok(None);
     }
     let rows = load_announcements(store)?;
+    // 2026-11-30 改版：项目级排除——被排除项目的明细也不可读（所有版块彻底隐藏）。
+    // 两种键都挡：agg_key 本身命中排除前缀（k:… 聚合键），或该项目的引擎键命中。
+    if excluded_projects.iter().any(|p| key_str.starts_with(p.as_str())) {
+        return Ok(None);
+    }
+    let rows: Vec<AnnRow> = rows
+        .into_iter()
+        .filter(|r| !excluded_projects.iter().any(|p| r.engine_key.starts_with(p.as_str())))
+        .collect();
+    if rows.is_empty() {
+        return Ok(None);
+    }
 
     // v3.3.1 · 与列表同一套「内容完全一样」合并口径：列表并成一张卡后，
     // 点开明细必须能看到并进来的渠道链接（alias_urls），否则两侧口径不一致。
@@ -1090,7 +1108,7 @@ mod tests {
         raw_record(&store, "a", "pjwnc", "code:AAA-001", "某县农业农村局", "http://a/1");
         raw_record(&store, "b", "chuzhou", "fp:某县2026年植保无人机采购项目招标公告-19416", "", "http://b/2");
 
-        let p = project_list_payload(&store, None, 0).unwrap();
+        let p = project_list_payload(&store, None, 0, &Default::default()).unwrap();
         assert_eq!(p.total, 1, "内容完全一样的跨渠道记录必须并成一张卡，实际 {} 张", p.total);
         let card = &p.projects[0];
         assert_eq!(card.announcement_count, 1, "同内容的行只显示一条");
@@ -1098,7 +1116,7 @@ mod tests {
         assert_eq!(card.nodes.len(), 1);
         assert_eq!(card.source_count, 2, "两个渠道都算该项目的来源");
         // 被并掉那行的原文链接进 alias（跨渠道原文都可点）——列表与明细同口径
-        let detail = project_detail_payload(&store, &card.agg_key)
+        let detail = project_detail_payload(&store, &card.agg_key, &Default::default())
             .unwrap()
             .expect("并卡后按聚合键应能查到明细");
         let urls: Vec<String> = detail
@@ -1144,7 +1162,7 @@ mod tests {
             )
             .unwrap();
 
-        let p = project_list_payload(&store, None, 0).unwrap();
+        let p = project_list_payload(&store, None, 0, &Default::default()).unwrap();
         assert_eq!(p.total, 2, "不同写法（正文差一天供货期）必须仍是两张卡：{}", p.total);
     }
 
@@ -1179,7 +1197,7 @@ mod tests {
         )
         .unwrap();
 
-        let p = project_list_payload(&store, None, 0).unwrap();
+        let p = project_list_payload(&store, None, 0, &Default::default()).unwrap();
         assert_eq!(p.schema, "intel.project.v1");
         assert_eq!(p.segments.len(), 6, "payload 自带六段定义");
         assert_eq!(p.total, 1, "同一采购人同一项目应合成一张卡");
@@ -1219,9 +1237,9 @@ mod tests {
             Some("2026-10-20T00:00:00Z"),
         )
         .unwrap();
-        let p = project_list_payload(&store, None, 0).unwrap();
+        let p = project_list_payload(&store, None, 0, &Default::default()).unwrap();
         let agg_key = p.projects[0].agg_key.clone();
-        let d = project_detail_payload(&store, &agg_key).unwrap().expect("应查到明细");
+        let d = project_detail_payload(&store, &agg_key, &Default::default()).unwrap().expect("应查到明细");
         assert_eq!(d.agg_key, agg_key);
         assert_eq!(d.announcement_count, 1);
         assert_eq!(d.stage_groups.len(), 1, "只有采购公告一段有公告");
@@ -1254,7 +1272,7 @@ mod tests {
             Some("2026-10-21T00:00:00Z"),
         )
         .unwrap();
-        let p = project_list_payload(&store, None, 0).unwrap();
+        let p = project_list_payload(&store, None, 0, &Default::default()).unwrap();
         assert_eq!(p.total, 2, "不同采购人同名项目必须是两张卡");
         let buyers: Vec<&str> = p.projects.iter().map(|c| c.buyer.as_str()).collect();
         assert!(buyers.contains(&"普农集团"));
@@ -1278,7 +1296,7 @@ mod tests {
             Some("2026-11-01T00:00:00Z"),
         )
         .unwrap();
-        let p = project_list_payload(&store, None, 0).unwrap();
+        let p = project_list_payload(&store, None, 0, &Default::default()).unwrap();
         assert_eq!(p.total, 1, "归一后应合成一张卡（引擎按指纹会拆成两个项目）");
         let card = &p.projects[0];
         assert_eq!(card.announcement_count, 2);
@@ -1301,7 +1319,7 @@ mod tests {
             Some("2026-11-05T00:00:00Z"),
         )
         .unwrap();
-        let p = project_list_payload(&store, None, 0).unwrap();
+        let p = project_list_payload(&store, None, 0, &Default::default()).unwrap();
         let card = &p.projects[0];
         assert!(card.terminated, "终止侧标要亮");
         assert_eq!(card.current_stage, "tender", "当前阶段停在终止前（采购公告）");
@@ -1312,9 +1330,9 @@ mod tests {
     #[test]
     fn illegal_stage_filter_errors_out() {
         let store = tmp_store("badfilter");
-        assert!(project_list_payload(&store, Some("review"), 0).is_err(), "旧五段短码不是六段口径，应报错");
-        assert!(project_list_payload(&store, Some("nonsense"), 0).is_err());
-        assert!(project_list_payload(&store, Some(""), 0).is_ok());
+        assert!(project_list_payload(&store, Some("review"), 0, &Default::default()).is_err(), "旧五段短码不是六段口径，应报错");
+        assert!(project_list_payload(&store, Some("nonsense"), 0, &Default::default()).is_err());
+        assert!(project_list_payload(&store, Some(""), 0, &Default::default()).is_ok());
     }
 
     /// 扁平节点必须**同时**带五段 `stage` 与六段 `segment`。
@@ -1352,7 +1370,7 @@ mod tests {
         )
         .unwrap();
 
-        let p = project_list_payload(&store, None, 0).unwrap();
+        let p = project_list_payload(&store, None, 0, &Default::default()).unwrap();
         assert_eq!(p.projects.len(), 1);
         let card = &p.projects[0];
         assert_eq!(card.nodes.len(), 2, "扁平节点条数 = 公告条数");
@@ -1388,7 +1406,7 @@ mod tests {
         assert_eq!(card.nodes[1].segment, "award");
 
         // 明细 payload 的扁平节点与列表同源同数量
-        let d = project_detail_payload(&store, &card.agg_key).unwrap().expect("应有明细");
+        let d = project_detail_payload(&store, &card.agg_key, &Default::default()).unwrap().expect("应有明细");
         assert_eq!(d.nodes.len(), 2);
         assert_eq!(d.nodes.len(), d.stage_groups.iter().map(|g| g.count).sum::<usize>());
     }
@@ -1437,7 +1455,7 @@ mod tests {
             Some("2026-10-20T00:00:00Z"),
         )
         .unwrap();
-        let d = project_detail_payload(&store, "code:tltrzb2026074").unwrap().expect("引擎键应能查到");
+        let d = project_detail_payload(&store, "code:tltrzb2026074", &Default::default()).unwrap().expect("引擎键应能查到");
         assert_eq!(d.announcement_count, 1);
         assert_eq!(d.buyer, "普农集团");
     }

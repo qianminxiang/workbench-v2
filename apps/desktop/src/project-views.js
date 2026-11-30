@@ -195,10 +195,10 @@
     const head = `
       <div class="pv-head">
         <div class="pv-head-txt">
-          <h2>任务</h2>
-          <p class="pv-brief">全年河流、任务列表与时间线共用同一份任务池。过程记录按真实日期归月生长</p>
+          <h2>跟踪</h2>
+          <p class="pv-brief">全年河流、跟踪列表与时间线共用同一份跟踪池。过程记录按真实日期归月生长</p>
         </div>
-        <button class="btn pv-new" id="pv-new">新建任务</button>
+        <button class="btn pv-new" id="pv-new">新建跟踪</button>
       </div>`;
     if (st.error) return head + errCard(st.error);
     if (st.projects === null) return head + (st.skeleton ? skeleton() : `<div class="pv-list" style="min-height:120px"></div>`);
@@ -234,16 +234,16 @@
    *  首笔真实记录落库后自动生长当月节点 + 动作卡。 */
   const emptyCard = () => `
     <div class="pv-empty">
-      <h3>从零开始，先建一条任务</h3>
-      <p>任务库为空。新建一条任务、记一次过程记录，全年河流、待办与提醒都会随真实操作长出来；网点与跟踪可在对应版块恢复采集快照。</p>
+      <h3>从零开始，先建一条跟踪</h3>
+      <p>跟踪库为空。新建一条跟踪、记一次过程记录，全年河流、待办与提醒都会随真实操作长出来；网点与招标可在对应版块恢复采集快照。</p>
       <div class="pv-steps">
         <span class="pv-steps-title">河流未起</span>
-        <div class="pv-step"><b>01</b><span><i>新建任务</i>给项目一个名字、阶段与计划日期</span></div>
+        <div class="pv-step"><b>01</b><span><i>新建跟踪</i>给项目一个名字、阶段与计划日期</span></div>
         <div class="pv-step"><b>02</b><span><i>记录过程动作</i>时间、地点、内容、照片与附件</span></div>
         <div class="pv-step"><b>03</b><span><i>河流自动归月</i>月份节点、当月小结与卷首语同步更新</span></div>
       </div>
       <div class="pv-empty-acts">
-        <button class="btn" id="pv-new">新建任务</button>
+        <button class="btn" id="pv-new">新建跟踪</button>
         <button class="btn btn--ghost" id="pv-go-intel">先建跟踪项目</button>
       </div>
       <p class="rv-note">每一次保存的过程记录，都会成为河上的一张卡片；没有照片就不显示照片位。</p>
@@ -384,10 +384,10 @@
     return `
       <div class="pv-empty">
         <h3>河流等待第一笔动作</h3>
-        <p>已有 ${st.projects.length} 个项目建档，还没有过程动作。打开任务，记下本次联系、现场勘查或作业完成，河流会从那个月自然生长。</p>
+        <p>已有 ${st.projects.length} 个项目建档，还没有过程动作。打开跟踪，记下本次联系、现场勘查或作业完成，河流会从那个月自然生长。</p>
         <div class="pv-empty-acts">
-          <button class="btn" id="pv-river-record">打开任务记过程</button>
-          <button class="btn btn--ghost" id="pv-new-again">再建一条任务</button>
+          <button class="btn" id="pv-river-record">打开跟踪记过程</button>
+          <button class="btn btn--ghost" id="pv-new-again">再建一条跟踪</button>
         </div>
         <p class="rv-note">每一次保存的过程记录，都会成为河上的一张卡片；没有照片就不显示照片位。</p>
       </div>`;
@@ -1005,8 +1005,8 @@
   // ── 新建任务弹层（空态与标题行「新建任务」共用；仅建档不加记录） ──────────
   function openNewTask() {
     const own = overlay("pv-modal-mask", `
-      <div class="pv-modal" role="dialog" aria-label="新建任务">
-        <header class="pv-modal-head"><h3>新建任务</h3>
+      <div class="pv-modal" role="dialog" aria-label="新建跟踪">
+        <header class="pv-modal-head"><h3>新建跟踪</h3>
           <button class="pv-x" id="pv-n-close" aria-label="关闭">×</button></header>
         <div class="pv-modal-body">
           ${fieldHtml("name", "项目名", true, `<input class="pv-input" data-k="name" type="text" maxlength="80" autocomplete="off">`)}
@@ -1073,7 +1073,7 @@
           year: YEAR,
         });
         close();
-        toast("已新建任务，可在详情抽屉记录第一次过程动作");
+        toast("已新建跟踪，可在详情抽屉记录第一次过程动作");
         st.loaded = false; st.projects = null;
         load();
         openDrawer(r.project.id);
@@ -1087,11 +1087,11 @@
   // ── 首启动迁移向导（预览只读 → 用户确认才执行；W2 已定口径） ──────────────
   function mountWizard(plan) {
     const own = overlay("pv-modal-mask", `
-      <div class="pv-modal" role="dialog" aria-label="存量任务迁移">
-        <header class="pv-modal-head"><h3>把存量任务归入项目跟踪</h3>
+      <div class="pv-modal" role="dialog" aria-label="存量跟踪迁移">
+        <header class="pv-modal-head"><h3>把存量跟踪归入项目跟踪</h3>
           <button class="pv-x" id="pv-w-close" aria-label="关闭">×</button></header>
         <div class="pv-modal-body">
-          <p class="pv-modal-note">检测到 <b>${plan.pending_items}</b> 条既有任务还没有归属项目。确认迁移将按板块分组建立项目并回填归属——只改「归属项目」一列，不动板块与任何既有字段。</p>
+          <p class="pv-modal-note">检测到 <b>${plan.pending_items}</b> 条既有跟踪还没有归属项目。确认迁移将按板块分组建立项目并回填归属——只改「归属项目」一列，不动板块与任何既有字段。</p>
           <div class="pv-wizard-rows">
             ${plan.rows.map((r) => `
               <div class="pv-wizard-row">
@@ -1119,7 +1119,7 @@
       try {
         const r = await invoke("project_migration_run", { plan, year: YEAR, actor: "ui" });
         close();
-        toast(`迁移完成：新建 ${r.result.projects_created} 个项目、复用 ${r.result.projects_reused} 个、回填 ${r.result.items_linked} 条任务`);
+        toast(`迁移完成：新建 ${r.result.projects_created} 个项目、复用 ${r.result.projects_reused} 个、回填 ${r.result.items_linked} 条跟踪`);
         st.loaded = false; st.projects = null;
         load();
       } catch (e) {

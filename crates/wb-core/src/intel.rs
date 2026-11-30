@@ -1317,6 +1317,12 @@ pub struct IntelState {
     pub sites: BTreeMap<String, SiteStateRow>,
     /// 人工改判（AC-2-7：key → 改判结果，再次采集不覆盖）
     pub overrides: BTreeMap<String, Relevance>,
+    /// 2026-11-30 改版（用户拍板）：项目级排除名单——「标记无关」升级为项目级消除后，
+    /// 该项目（引擎项目键前缀，如 `code:XXX` 的 `code:XXX` 或聚合键）的全部条目
+    /// 在所有版块（列表/搜索/导出）都不再显示，且后期抓取默认忽略。
+    /// serde(default)：老 intel_state.json 无此字段时按空集加载，平滑升级。
+    #[serde(default)]
+    pub excluded_projects: std::collections::BTreeSet<String>,
     /// 已见条目（去重 + first_seen），按 key
     pub items: BTreeMap<String, IntelItem>,
     /// 最近一次日采集日期（YYYY-MM-DD）
@@ -1446,6 +1452,15 @@ pub fn clean_stored(state: &mut IntelState) -> bool {
 pub fn merge_items(state: &mut IntelState, incoming: Vec<IntelItem>, today: &str) -> (usize, usize) {
     let mut new_count = 0usize;
     for it in incoming {
+        // 2026-11-30 改版：项目级排除名单命中——新公告默认忽略（降为 Excluded，
+        // 不进相关列表；人工改判的覆盖语义保持一致）。
+        if is_excluded_project(state, &it.key) {
+            let mut kept = it;
+            kept.relevance = Relevance::Excluded;
+            kept.manual_verdict = true;
+            state.items.insert(kept.key.clone(), kept);
+            continue;
+        }
         if let Some(ov) = state.overrides.get(&it.key) {
             let mut kept = it;
             kept.relevance = *ov;
@@ -1485,6 +1500,37 @@ pub fn set_verdict(state: &mut IntelState, key: &str, verdict: Relevance) -> boo
         }
         None => false,
     }
+}
+
+/// 2026-11-30 改版：项目级排除（「标记无关」升级）。把项目键加入排除名单——
+/// 存量条目立即降为 Excluded（列表/搜索/导出随读取过滤不再显示），
+/// 后续同项目新公告在 merge 时也降为 Excluded（抓取默认忽略，进不了相关列表）。
+pub fn exclude_project(state: &mut IntelState, project_key: &str) -> usize {
+    let prefix = project_key.trim().to_string();
+    if prefix.is_empty() {
+        return 0;
+    }
+    state.excluded_projects.insert(prefix.clone());
+    // 项目键可能是「项目级键」（无 #）；节点键形如 `code:XXX#tender|2026-01-01`，
+    // 与项目键是 `code:XXX` 前缀关系——按前缀匹配把在库节点全部降为 Excluded。
+    let mut n = 0usize;
+    for (k, it) in state.items.iter_mut() {
+        if k.starts_with(&prefix) {
+            it.relevance = Relevance::Excluded;
+            it.manual_verdict = true;
+            state.overrides.insert(k.clone(), Relevance::Excluded);
+            n += 1;
+        }
+    }
+    n
+}
+
+/// 2026-11-30 改版：某条目是否属于被排除的项目（merge/采集过滤用）。
+pub fn is_excluded_project(state: &IntelState, key: &str) -> bool {
+    state
+        .excluded_projects
+        .iter()
+        .any(|p| key.starts_with(p.as_str()))
 }
 
 /// 日采集编排：按注册表顺序抓取全部调度源（同站间隔由调用方 sleep）。

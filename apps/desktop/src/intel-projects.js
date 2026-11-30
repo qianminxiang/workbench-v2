@@ -528,12 +528,15 @@
     </div>`;
   }
 
-  /** 底部工具条：转待办（主）/ 标记相关·无关（次）/ 导出该项目进程（文字）。 */
+  /** 底部工具条：转跟踪（主）/ 标记无关（次）/ 导出该项目进程（文字）。
+   * 2026-11-30 用户改版（决策卡拍板）：原「标记相关」改为「转跟踪」——点击后把项目
+   *  条目标记为相关（沿用 data-ip-mark=core 链路），并把项目带入「跟踪」版块（原任务，
+   *  data-view=project）建档显示；「标记无关」改为项目级消除（见 excluded 处理）。 */
   function toolbar(p, view) {
     const msg = st().flash;
     return `<div class="ip-toolbar">
       <button class="ip-btn" id="ip-to-todo">转待办</button>
-      <button class="ip-btn--secondary ip-btn" data-ip-mark="core">标记相关</button>
+      <button class="ip-btn--secondary ip-btn" data-ip-mark="core">转跟踪</button>
       <button class="ip-btn--secondary ip-btn" data-ip-mark="excluded">标记无关</button>
       <button class="ip-btn--text ip-btn" id="ip-export">导出该项目进程</button>
       <span class="ip-toolbar-msg" ${msg ? `data-tone="${msg.tone}"` : ""}>${esc(msg ? msg.text : "")}</span>
@@ -966,7 +969,7 @@
 
     qa("[data-ip-mark]").forEach((b) => b.addEventListener("click", async () => {
       if (!sel) return;
-      if (sel.manual) { setFlash("err", "手动建档项目无公告条目，暂不能标记相关/无关。"); return; }
+      if (sel.manual) { setFlash("err", "手动建档项目无公告条目，暂不能转跟踪/标记无关。"); return; }
       const nodes = (sel.nodes || []);
       if (!nodes.length) { setFlash("err", "该项目没有公告条目可标记。"); return; }
       const verdict = b.dataset.ipMark;
@@ -975,8 +978,28 @@
         try { await window.__TAURI__.core.invoke("intel_set_verdict", { key: IP.itemKeyOf(n), verdict }); ok++; }
         catch (_) { fail++; }
       }
+      // 2026-11-30 改版：verdict=core 的按钮文案已改为「转跟踪」——标记相关成功后，
+      // 再把项目带入「跟踪」版块（data-view=project）建档显示（决策卡拍板）。
+      // 同名项目已存在时 project_create 返回重复错误，按已建档处理（不重复建）。
+      if (verdict === "core" && ok > 0) {
+        try {
+          await window.__TAURI__.core.invoke("project_create", {
+            draft: { name: sel.project_name, client: sel.org || null, area: sel.area || null, stage: null, owner: null, summary: null, start_date: null, expect_end_date: null },
+            year: new Date().getFullYear(),
+          });
+          setFlash("ok", `转跟踪：已标记相关 ${ok} 条，并在「跟踪」版块建档「${sel.project_name}」`);
+        } catch (e) {
+          const s = String(e);
+          if (s.includes("重复") || s.includes("已存在") || s.includes("Duplicate")) {
+            setFlash("ok", `转跟踪：已标记相关 ${ok} 条，「跟踪」版块已有同名项目，不再重复建档`);
+          } else {
+            setFlash("err", `标记相关成功 ${ok} 条，但建档失败：${s}`);
+          }
+        }
+        return;
+      }
       setFlash(fail ? "err" : "ok",
-        `${verdict === "core" ? "标记相关" : "标记无关"}：成功 ${ok} 条${fail ? `，失败 ${fail} 条（条目不在当前跟踪快照，需先刷新采集）` : ""}`);
+        `${verdict === "core" ? "转跟踪" : "标记无关"}：成功 ${ok} 条${fail ? `，失败 ${fail} 条（条目不在当前招标快照，需先刷新采集）` : ""}`);
     }));
 
     q("#ip-export")?.addEventListener("click", () => {

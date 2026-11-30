@@ -93,17 +93,15 @@
        退役视图函数与 state.filterBoard 保留在 app.js（只清入口不清数据）。 -->
 
   <nav class="nav" id="nav" style="margin-bottom:16px">
-    <!-- W3：任务为第一入口（规格 §2.1） -->
-    <button data-view="project" aria-current="true"><svg class="ico" aria-hidden="true"><use href="#ic-radar"/></svg>任务</button>
-    <!-- W5：待办为第二入口（规格 §2.1，位于任务之后） -->
+    <!-- 2026-11-30 用户改版（图1 标注 + 决策卡拍板）：导航两个改名互串——
+         原「任务」版块改为「跟踪」（data-view=project 不动，只改文案），
+         原「跟踪」版块（原情报）改为「招标」（data-view=intel 不动）。 -->
+    <button data-view="project" aria-current="true"><svg class="ico" aria-hidden="true"><use href="#ic-radar"/></svg>跟踪</button>
+    <!-- W5：待办为第二入口（规格 §2.1，位于跟踪之后） -->
     <button data-view="todo"><svg class="ico" aria-hidden="true"><use href="#ic-bell"/></svg>待办</button>
-    <!-- W8 退役清理（arch §2.2，只清入口不清数据）：晨报/看板/明细/时间线/KPI/单位/成员
-         七个旧入口下掉；视图函数与 VIEWS 映射保留（数据呈现能力不删），命令与数据表一律不动。
-         成员管理功能由并行实现单 B 的设置页改版（W7）承接，此处不触碰设置页。
-         W6（单B）：「网点」升级为「监控」页签容器（§3.4），监控按钮见下方。 -->
-    <!-- 2026-11-28 用户标注（图）：导航「情报」名称改为「跟踪」。data-view 键与
-         视图函数名（viewIntel）不动，只改展示文案。 -->
-    <button data-view="intel"><svg class="ico" aria-hidden="true"><use href="#ic-radar"/></svg>跟踪</button>
+    <!-- 2026-11-28 用户标注（图）：导航「情报」名称改为「跟踪」；2026-11-30 再改为「招标」。
+         data-view 键与视图函数名（viewIntel）不动，只改展示文案。 -->
+    <button data-view="intel"><svg class="ico" aria-hidden="true"><use href="#ic-radar"/></svg>招标</button>
     <button data-view="monitor">监控</button>
     <button data-view="settings"><svg class="ico" aria-hidden="true"><use href="#ic-gear"/></svg>设置</button>
   </nav>

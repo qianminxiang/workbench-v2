@@ -359,7 +359,7 @@
     const words = Array.isArray(cfg.words) ? cfg.words : [];
     const chips = words.length
       ? words.map((w) => `<span class="mini" style="background:var(--bg-inset);border-radius:4px;padding:1px 6px;margin:0 4px 4px 0;display:inline-block">${esc(w)}</span>`).join("")
-      : '<span class="mini">词表为空：到「设置 → ② 情报采集」填写巡检词表（每行一词）。</span>';
+      : '<span class="mini">词表为空：到「设置 → ② 招标采集」填写巡检词表（每行一词）。</span>';
     const rowsHtml = items.length
       ? items.map(rowHtml).join("")
       : '<div class="empty">暂无召回条目。完成一轮浏览器巡检（黑猫 / B站 / 微头条）后，把结果粘贴到上方导入。</div>';

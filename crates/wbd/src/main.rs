@@ -1186,7 +1186,7 @@ fn cmd_project(args: &[String]) -> ExitCode {
                     _ => i += 1,
                 }
             }
-            match wb_core::intel_payload::project_list_payload(&store, stage, limit) {
+            match wb_core::intel_payload::project_list_payload(&store, stage, limit, &Default::default()) {
                 Ok(v) => {
                     println!("{}", serde_json::to_string_pretty(&v).unwrap());
                     ExitCode::SUCCESS
@@ -1202,7 +1202,7 @@ fn cmd_project(args: &[String]) -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            match wb_core::intel_payload::project_detail_payload(&store, key) {
+            match wb_core::intel_payload::project_detail_payload(&store, key, &Default::default()) {
                 Ok(Some(v)) => {
                     println!("{}", serde_json::to_string_pretty(&v).unwrap());
                     ExitCode::SUCCESS

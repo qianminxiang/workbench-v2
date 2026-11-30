@@ -173,8 +173,8 @@ test("v3.3.1 口径：公告清单页删除，源站状态/补贴导出迁入设
   // v3.4.0：设置页改两列卡片布局，节标题从 `<b>` 换成 `.set-card__head` 结构，
   // 所以判据改成「节标题文本 + 节卡片 data-set 标记」——不钉具体标签形式，
   // 钉的是「这一节在不在、是不是这一节」。改标签不改归属，钉标签会假红。
-  assert.match(app, /data-set="intel"[\s\S]{0,200}跟踪采集/,
-    "设置页必须有 ② 跟踪采集节（源站状态）");
+  assert.match(app, /data-set="intel"[\s\S]{0,200}招标采集/,
+    "设置页必须有 ② 招标采集节（源站状态）");
   assert.match(app, /data-set="subsidy"[\s\S]{0,200}补贴明细导出/,
     "补贴明细导出必须保留（③ 节，位于设置页）");
   assert.ok(app.includes("<b>线索转待办</b>"), "线索转待办必须保留（现挂项目进程视图下方）");
@@ -287,7 +287,7 @@ test("不编造后端接口：只用已存在的 tauri 命令名", () => {
   const ALLOWED = [
     "intel_projects_get", "intel_project_get", "intel_lead_act", "intel_set_verdict",
     "manual_project_create", "manual_project_list", "manual_project_links",
-    "manual_project_merge", "manual_project_ignore", "manual_project_reopen",
+    "manual_project_merge", "manual_project_ignore", "manual_project_reopen", "project_create",
   ];
   const unknown = CMD.filter((c) => !ALLOWED.includes(c));
   assert.deepStrictEqual(unknown, [],
