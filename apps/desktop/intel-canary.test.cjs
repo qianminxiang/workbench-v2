@@ -140,9 +140,11 @@ test('W9 · 分页上限：每站最多 5 页（MAX_PAGES_PER_SITE）', () => {
   assert.match(rs, /for page in 0\.\.MAX_PAGES_PER_SITE/);
 });
 
-test('W9 · 三层词表逐字对齐（主题 6 / 相关 9 / 排除 6）', () => {
-  assert.deepStrictEqual(THEME, ['无人机', '无人飞机', '植保无人机', '植保机', '飞防', '农用航空']);
-  assert.deepStrictEqual(PLUS, ['农业', '农田', '农机', '植保', '统防统治', '高标准农田', '农林', '乡村振兴', '病虫害']);
+test('W9 · 三层词表逐字对齐（主题 7 / 相关 12 / 排除 6）', () => {
+  // 2026-11-30 词表口径（口径文档 GYEcdR7zmol6lBxgkNBcuh6EnUh，用户两轮决策卡确认）：
+  // 主题词 +农业无人机（6→7），相关词 +和美乡村/美丽乡村/美好乡村（9→12），排除词与检索主词不动。
+  assert.deepStrictEqual(THEME, ['无人机', '无人飞机', '植保无人机', '植保机', '飞防', '农用航空', '农业无人机']);
+  assert.deepStrictEqual(PLUS, ['农业', '农田', '农机', '植保', '统防统治', '高标准农田', '农林', '乡村振兴', '病虫害', '和美乡村', '美丽乡村', '美好乡村']);
   assert.deepStrictEqual(EXCLUDE, ['航拍', '测绘', '电力巡线', '巡检', '安防监控', '青少年科普']);
 });
 
