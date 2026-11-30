@@ -2148,7 +2148,7 @@ pub fn run() {
             // ── v3.3.1 · 启动期清洗（宿州源历史苏州误抓数据，幂等一次性）──
             // 详见 wb_core::intel_clean：先备份 + 账本（backups/clean/），后删除。
             // 任何一步失败都不阻断启动，但必须可见——清洗失败意味着苏州数据还在库里。
-            match open_store(&AppPaths { data_dir }) {
+            match open_store(&AppPaths { data_dir: data_dir.clone() }) {
                 Ok(store) => {
                     for r in wb_core::intel_clean::run_v331_startup(&store) {
                         match r {
