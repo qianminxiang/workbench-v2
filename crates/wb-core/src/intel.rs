@@ -18,8 +18,11 @@ pub const MAX_PAGES_PER_SITE: usize = 5;
 // ─────────────────────────────────────────────────────────────────────────
 // 关键词三层（PRD 6.3 暂定口径，Q2 未定稿，词表可由用户后续确认调整）
 // ─────────────────────────────────────────────────────────────────────────
-pub const THEME_WORDS: &[&str] = &["无人机", "无人飞机", "植保无人机", "植保机", "飞防", "农用航空"];
-pub const PLUS_WORDS: &[&str] = &["农业", "农田", "农机", "植保", "统防统治", "高标准农田", "农林", "乡村振兴", "病虫害"];
+// 2026-11-30 招标筛查与搜索词口径（口径文档 GYEcdR7zmol6lBxgkNBcuh6EnUh，用户两轮决策卡确认）：
+// 主题词补「农业无人机」（比对确认唯一缺口）6→7；相关词补乡村类三写法
+// 「和美乡村/美丽乡村/美好乡村」9→12；排除词与检索主词不动。
+pub const THEME_WORDS: &[&str] = &["无人机", "无人飞机", "植保无人机", "植保机", "飞防", "农用航空", "农业无人机"];
+pub const PLUS_WORDS: &[&str] = &["农业", "农田", "农机", "植保", "统防统治", "高标准农田", "农林", "乡村振兴", "病虫害", "和美乡村", "美丽乡村", "美好乡村"];
 pub const EXCLUDE_WORDS: &[&str] = &["航拍", "测绘", "电力巡线", "巡检", "安防监控", "青少年科普"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1882,6 +1885,28 @@ mod tests {
         assert_eq!(r2, Relevance::Suspect);
         let (r3, _) = classify("农田水利施工", "高标准农田灌溉");
         assert_eq!(r3, Relevance::Excluded);
+    }
+
+    #[test]
+    fn classify_20261130_wordlist() {
+        // 2026-11-30 词表口径（文档 GYEcdR7zmol6lBxgkNBcuh6EnUh）：
+        // 主题词 7（含农业无人机）、相关词 12（含乡村三写法）、排除词 6、主词不变。
+        assert_eq!(THEME_WORDS.len(), 7);
+        assert!(THEME_WORDS.contains(&"农业无人机"));
+        assert_eq!(PLUS_WORDS.len(), 12);
+        assert!(PLUS_WORDS.contains(&"和美乡村"));
+        assert!(PLUS_WORDS.contains(&"美丽乡村"));
+        assert!(PLUS_WORDS.contains(&"美好乡村"));
+        assert_eq!(EXCLUDE_WORDS.len(), 6);
+        assert_eq!(KEYWORD, "无人机");
+        // 「农业无人机」补进主题词后：标题含它即过无关闸门，且「农业」加分词同现判 Core
+        let (r, why) = classify("农业无人机示范项目申报", "和美乡村建设");
+        assert_eq!(r, Relevance::Core);
+        assert!(why.iter().any(|s| s.contains("主题词:农业无人机")));
+        assert!(why.iter().any(|s| s.contains("加分词:和美乡村")));
+        // 乡村三写法只进相关词：仅含「乡村」不含主题词仍判无关（用户知情接受的口径）
+        let (r2, _) = classify("和美乡村示范村建设项目", "");
+        assert_eq!(r2, Relevance::Excluded);
     }
 
     /// 记录重试间隔的假等待器：断言"5s/15s 递增"而不是"随便等一下"。
