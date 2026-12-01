@@ -49,6 +49,16 @@ const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+/** 网点标签中文名（2026-12-01 FR-1②）：与 wb_core::intel::DEALER_TAGS 逐一对应
+ *  （client / own_warehouse / auth_warehouse / train_warehouse 四个抓取标签），
+ *  未在这张表里的标签按原值直出，不吞掉。 */
+const DEALER_TAG_ZH = {
+  client: "授权经销",
+  own_warehouse: "直营服务",
+  auth_warehouse: "授权服务",
+  train_warehouse: "培训网点",
+};
+
 const BOARD_ZH = { policy: "政策项目", gov: "政府关系", industry: "行业资源", media: "媒体品牌", event: "活动管理", customer: "客户线索" };
 const CODE_OF = Object.fromEntries(Object.entries(BOARD_ZH).map(([k, v]) => [v, k]));
 const BOARD_CLASS = { "政策项目": "b1", "政府关系": "b2", "行业资源": "b3", "媒体品牌": "b4", "活动管理": "b5", "客户线索": "b6" };
@@ -65,7 +75,7 @@ async function reload() {
     state.kpis = await invoke("kpi_overview", { year: YEAR });
     state.units = await invoke("units", { year: YEAR });
     await loadMembers();
-    if (state.view === "intel") { await loadIntelByMode(); await loadLeads(); }
+    if (state.view === "intel") await loadIntelByMode();
     else if (state.view === "settings") await loadIntel(); // v3.3.1 设置页新增「情报采集」节
     if (state.view === "dealer" || state.view === "monitor") await loadDealer(); // v3.4.0 · W6
     render();
@@ -217,10 +227,8 @@ async function loadIntelByMode() {
   }
 }
 
-// 改判一（AC-3）：线索清单——与情报同视图按需加载；读失败只影响线索面板，不影响情报渲染
-async function loadLeads() {
-  try { state.leads = await invoke("intel_leads_get"); } catch (_) { state.leads = null; }
-}
+// 改判一（AC-3）的线索清单已随 v3.5.2 退役：线索区并入项目进程视图（intel-projects.js
+//   的线索折叠区），本文件不再保留线索读取、渲染与动作绑定（旧面板零残留）。
 function relBadge(r) {
   if (r === "core") return '<span class="lamp lamp--green">相关</span>';
   if (r === "suspect") return '<span class="lamp lamp--amber">疑似不相关</span>';
@@ -244,12 +252,15 @@ function tierZh(t) {
 }
 function viewIntel() {
   // v3.3.1 · 公告清单页删除：情报舱只保留「项目进程」（方案 A 主从双栏）。
-  //   采集统计/源站状态/补贴导出迁入设置页；线索转待办保留，挂在项目视图下方。
+  //   采集统计/源站状态/补贴导出迁入设置页。
+  //   v3.5.2 · 旧「线索转待办」面板（原是本视图下方拼接的独立面板）退役：线索区（线索卡 +
+  //   确认/忽略/转待办 + 四态计数）已并入 intel-projects.js 的折叠区，
+  //   挂在项目进程下方；本视图只返回项目进程本体，不再拼接第二个面板。
   //   改判入口不丢：项目进程底部工具条已有「标记相关/无关」（data-ip-mark）。
   const base = window.__IP
     ? window.__IP.view()
     : `<div class="panel"><div class="empty">项目进程视图未加载（intel-projects.js 缺失）。</div></div>`;
-  return base + viewLeads();
+  return base;
 }
 
 /** v3.4.0 · W3 任务版块调度（与 viewIntel 同构）：本体在 project-views.js（window.__PV），
@@ -350,41 +361,8 @@ function viewSubsidyExport() {
     <div class="mini" id="sub-status">筛选格式：「字段=值」精确匹配、「字段:值」包含匹配，多条用「；」分隔；留空导出全量。字段须与 CSV 表头一致。</div>`;
 }
 
-// 改判一（AC-3）：线索转待办面板——发现 → 确认 → 转待办 闭环的应用内入口。
-function viewLeads() {
-  if (state.leads == null) { // == 同时覆盖未加载(undefined)
-    return `<div class="panel"><div><b>线索转待办</b></div>
-      <div class="empty">线索数据读取失败（数据库异常）。<button class="btn" id="leads-retry">重试</button></div></div>`;
-  }
-  const leads = state.leads.leads || [];
-  const stateZh = { discovered: "待确认", confirmed: "已确认", rejected: "已忽略", todoed: "已转待办" };
-  const counts = { discovered: 0, confirmed: 0, rejected: 0, todoed: 0 };
-  leads.forEach((l) => { if (counts[l.state] != null) counts[l.state]++; });
-  const cards = leads.map((l) => {
-    const acts = l.state === "discovered"
-      ? `<button class="btn btn--sm" data-lead-key="${esc(l.dedup_key)}" data-lead-act="confirm">✓ 确认</button>
-         <button class="btn btn--sm" data-lead-key="${esc(l.dedup_key)}" data-lead-act="reject">✗ 忽略</button>`
-      : l.state === "confirmed"
-        ? `<button class="btn btn--sm" data-lead-key="${esc(l.dedup_key)}" data-lead-act="todo">→ 转待办</button>
-           <button class="btn btn--sm" data-lead-key="${esc(l.dedup_key)}" data-lead-act="reject">✗ 忽略</button>`
-        : `<span class="mini">${stateZh[l.state] || l.state}</span>`;
-    return `<div class="card card--intel${l.state === "discovered" ? " card--selected" : ""}">
-      <div class="body">
-        <div class="card-title">${esc(l.title)}</div>
-        <div class="mini">${esc(l.org || "单位缺失")} · ${esc(l.area || "地区缺失")} · ${esc(l.date || "日期缺失")}${l.amount ? " · " + esc(l.amount) : ""}</div>
-        <div class="mini">判重层：${esc(l.dedup_layer)}${l.needs_primary_confirm ? " · 辅源线索（须主源确认后才可派发）" : ""} · <a href="${esc(l.url)}" target="_blank">原文链接</a></div>
-        <div class="intel-actions"><span class="mini">${stateZh[l.state] || l.state}</span> ${acts}</div>
-      </div>
-    </div>`;
-  }).join("");
-  return `
-  <div class="panel">
-    <div><b>线索转待办</b>（待确认 ${counts.discovered} · 已确认 ${counts.confirmed} · 已转待办 ${counts.todoed} · 已忽略 ${counts.rejected}）
-      <button class="btn" id="leads-reload">${ICO("refresh")}刷新</button></div>
-    ${cards || '<div class="empty">暂无线索——采集运行后按三层去重自动产生。</div>'}
-  </div>`;
-}
-
+// v3.5.2 · 旧「线索转待办」独立面板已退役：线索区并入项目进程视图
+//   （intel-projects.js 的线索折叠区：列表 / 确认·忽略·转待办 / 四态计数），本文件不再有该面板。
 
 // ── 视图：渠道网点（FR-1，v2.2）──
 async function loadDealer() {
@@ -463,47 +441,115 @@ function viewDealer() {
     return `<div class="panel"><div class="empty">网点数据加载失败。<br><button class="btn" id="dealer-refresh">${ICO("refresh")}重试</button></div></div>`;
   }
   const diff = d.last_diff;
+  const ys = d.year_stat || null;
   const byCityList = (rows, label) => (rows || []).map((g) => `
       <div class="mini"><b>${esc(g.city)}（${(g.nodes || []).length} 家）：</b>
         <ul class="tree-dealers">${(g.nodes || []).map((n) => `<li>${esc(n.name)}${n.area ? "（" + esc(n.area) + "）" : ""}</li>`).join("")}</ul></div>`).join("");
+
+  /* 年度累计（2026-12-01 改版②，口径四条见 wb_core::intel::accumulate_dealer_year）。
+     首周基线期不显示「+0/−0」，那是看着像数据、实际没有数据的假值。 */
+  let yearBlock;
+  if (!ys || !ys.as_of) {
+    yearBlock = `<div class="dl-year dl-year--pending">
+      <span class="dl-year-main">年度累计</span>
+      <span class="dl-year-sub">${diff && diff.baseline_week ? "首周基线已建立，下周起开始累计（基线周不计增减）" : "尚未产生可比对的两周数据，年度累计从首次有效比对起算"}</span>
+    </div>`;
+  } else {
+    const net = ys.net | 0;
+    const netTxt = net > 0 ? "+" + net : String(net);
+    yearBlock = `<div class="dl-year">
+      <span class="dl-year-main">${ys.year} 年累计</span>
+      <span class="dl-year-num dl-year-add">+${ys.added}</span>
+      <span class="dl-year-sep">增</span>
+      <span class="dl-year-num dl-year-sub-num">−${ys.removed}</span>
+      <span class="dl-year-sep">减</span>
+      <span class="dl-year-net">净增 <b class="mono">${netTxt}</b> 家</span>
+      <span class="dl-year-since">自 ${esc(ys.since || ys.as_of)} 起算</span>
+    </div>
+    <div class="dl-year-note">口径：每周增减累加 · 首周基线不计 · 跨年（${ys.year} 年）重置 · 升级前的历史周未落库，无法追溯——本数从升级后首次比对起算。</div>`;
+  }
+
+  /* 本周比对（保留既有语义；首周基线 / 尚未比对两种情况都在） */
   let diffHtml = "";
   if (!diff) {
     diffHtml = '<div class="empty">尚未执行周比对（每周自动一次，也可手动刷新建首周基线）。</div>';
   } else if (diff.baseline_week) {
     diffHtml = `<div class="empty">首周基线已建立：共 ${diff.total} 家网点。下周起开始增减比对。</div>`;
   } else {
-    diffHtml = `<div>本周比对：新增 ${(diff.added || []).length} 家 / 消失 ${(diff.removed || []).length} 家 · 当前共 ${diff.total} 家</div>
+    diffHtml = `<div>本周比对：新增 <b class="mono dl-delta-add">+${(diff.added || []).length}</b> 家 / 消失 <b class="mono dl-delta-del">−${(diff.removed || []).length}</b> 家 · 当前共 <b class="mono">${diff.total}</b> 家</div>
       ${byCityList(d.added_by_city, "新增")}
       ${byCityList(d.removed_by_city, "消失")}`;
   }
-  /* 2026-11-28 用户拍板方案C（全省分布）：每块「田」宽度=该市网点占比，
-     点地市下钻区县构成，一屏看全省格局（三级树观感被用户否决）。 */
+
+  /* 2026-12-01 用户 01:33 拍板改版：
+     ① 地市块**等宽等高**（原「块宽=占比」被用户判为排版怪），数量只走徽标，不用宽度/高度编码；
+     ② 点开地市 → 区县构成 + **具体网点公司名/地址/电话/官网链接**（下钻到第三层）；
+     ⑤ 网点条目带官网直链。
+     直链实测结论（2026-12-01，浏览器 + API 双向验证）：
+       - `dealer-address-view` 是 SPA，**不读 URL 参数**（带 ?province=安徽&city=淮南&keyword=X
+         打开后省份仍回落「北京」、搜索框为空）；
+       - 后端 API `dealer-address` 的 keyword 参数**确实按公司名精确过滤**（返回该 1 家），
+         但那是 XHR 接口、不是可分享的页面地址。
+       ⇒ 因此**不拼 `?keyword=公司名`**：那会让链接看起来「已定位到这家店」，点开却是一张
+         默认省份的列表页——比明说「到不了」更坏。统一落到官网「查找网点」列表页，
+         并在网点条目 title 与页面底部**显性标注**需手动选省市/搜公司名。 */
+  const EXT_URL = "https://www.xa.com/service/dealer-address-view";
   const tree = d.tree || [];
   const total = (d.snapshot || []).length;
-  const grand = tree.reduce((acc, c) => acc + c.total, 0) || 1;
-  const maxTotal = Math.max(...tree.map((c) => c.total), 1);
   const cityBlocks = tree.map((c) => {
-    const w = Math.max(6, Math.round((c.total / grand) * 100));
-    const h = Math.max(10, Math.round((c.total / maxTotal) * 100));
-    const districts = (c.districts || []).map((dist) =>
-      `<li><span class="dl-bar" style="width:${Math.max(6, Math.round(((dist.count || 0) / (c.total || 1)) * 100))}%"></span>
-        <span class="dl-name">${esc(dist.district)}</span><span class="dl-count mono">${dist.count}</span></li>`).join("");
-    return `<details class="dl-city" style="flex-basis:${w}%">
+    /* 网点明细：tree.districts[].dealers 只有公司名（lib.rs dealer_tree 只推 name），
+       地址/电话/guid 从 snapshot 按公司名反查——同一地市同名公司极少见，反查命中才补。 */
+    const nodeByName = new Map();
+    for (const n of (d.snapshot || [])) {
+      if (!nodeByName.has(n.company_name)) nodeByName.set(n.company_name, n);
+    }
+    const districts = (c.districts || []).map((dist) => {
+      const rows = (dist.dealers || []).map((name) => {
+        const n = nodeByName.get(name);
+        /* area 有两种分隔符（2026-12-01 实测 190 家全量）：
+           client(63) / auth_warehouse(67) 用「安徽省/淮南市/凤台县」，
+           own_warehouse(1) / train_warehouse(59) 用空格「安徽省 宿州市 埇桥区」。
+           只按 "/" 切会让后两类共 60 家的 **地市 p[1]** 取空；
+           区县取 p[-1]，两种切法都是 190/190 全齐，不受影响。 */
+        const areaParts = n && n.area ? n.area.split(/[\/\s]+/).filter(Boolean) : [];
+        const area = areaParts.length ? areaParts[areaParts.length - 1] : "";
+        const cityPart = areaParts.length > 1 ? areaParts[1] : "";
+        const phone = n && n.phone ? n.phone : "";
+        const addr = n && n.address ? n.address : "";
+        const tags = (n && n.tags) || [];
+        const tagTxt = tags.map((t) => DEALER_TAG_ZH[t] || t).join("/");
+        return `<li class="dl-dealer">
+          <span class="dl-dealer-name">${esc(name)}</span>
+          ${tagTxt ? `<span class="dl-tag">${esc(tagTxt)}</span>` : ""}
+          ${area || addr ? `<span class="dl-dealer-meta">${esc([area, addr].filter(Boolean).join(" · "))}</span>` : ""}
+          ${phone ? `<span class="dl-phone mono">${esc(phone)}</span>` : ""}
+          <a class="dl-ext" href="${EXT_URL}" target="_blank" rel="noopener noreferrer"
+             title="打开极飞官网「查找网点」页——该站无单店详情页，且页面不认 URL 参数（guid/省市/关键词均被忽略），需在页内手动选安徽${cityPart ? "/" + esc(cityPart) : ""}${area ? "/" + esc(area) : ""}再搜索公司名">官网</a>
+        </li>`;
+      }).join("");
+      return `<li class="dl-district-row"><span class="dl-name">${esc(dist.district)}</span>
+        <span class="dl-count mono">${dist.count}</span>
+        <ul class="dl-dealer-list">${rows}</ul></li>`;
+    }).join("");
+    return `<details class="dl-city">
       <summary><span class="dl-city-name">${esc(c.city)}</span><span class="dl-badge mono">${c.total}</span></summary>
       <ul class="dl-districts">${districts}</ul>
     </details>`;
   }).join("");
   const treeHtml = tree.length
-    ? `<div class="dl-province"><div class="dl-city-row">${cityBlocks}</div></div>`
+    ? `<div class="dl-province"><div class="dl-city-row">${cityBlocks}</div></div>
+       <div class="dl-ext-note"><b>官网直链说明：</b>每条「官网」都指向极飞「查找网点」列表页（共 ${total} 家网点同一入口）——该站 2026-12-01 实测<b>没有单店详情页</b>，且页面是 SPA、<b>不读 URL 参数</b>（guid / 省市 / 关键词带上也一律回落到默认省份）。故此处不做「看起来已定位、点开却不对」的拼接链接；点开后请在页内手动选「安徽省 → 对应地市」，再按公司名搜索。</div>`
     : '<div class="empty">暂无网点数据</div>';
   return `
   <div class="panel">
-    <div><b>渠道网点（极飞·安徽）</b> · 上次比对：${esc(d.last_run_date || "从未")}
+    <div class="dl-head"><b>渠道网点（极飞·安徽）</b>
+      <span class="dl-head-meta">上次比对：${esc(d.last_run_date || "从未")}</span>
       <button class="btn" id="dealer-refresh">${ICO("refresh")}立即刷新</button></div>
+    ${yearBlock}
     ${diffHtml}
   </div>
   <div class="panel">
-    <div><b>全省分布</b>（安徽省 · ${total} 家，块宽=地市占比，点开看区县构成）</div>
+    <div><b>全省分布</b><span class="dl-head-meta">安徽省 · ${total} 家 · 16 地市等宽平铺，点地市看区县与具体网点</span></div>
     ${treeHtml}
   </div>`;
 }
@@ -944,8 +990,25 @@ function render(mode) {
  *  形态切换都回到这里，不自己再造一套 render，避免两套动画与状态不同步）。 */
 window.__ipRenderIntel = (mode) => render(mode || "reflow");
 
-/** 跳转到指定视图（通知主操作 / 托盘菜单共用），保持 nav 高亮同步。 */
+/** v3.5.2 · 跟踪页整页重渲染钩子：待办页签里的「详情 / 返回」需要整页形态
+ *  （详情一级页带返回条、不带分段控件），只换页签正文段表达不了。
+ *  经 __PV.renderPage 调用，仍然回到这里，不另造第二套 render 与动画。 */
+window.__pvRenderProject = (mode) => render(mode || "reflow");
+if (window.__PV && window.__PV.setRender) window.__PV.setRender(window.__pvRenderProject);
+
+/** 跳转到指定视图（通知主操作 / 托盘菜单共用），保持 nav 高亮同步。
+ *  v3.5.2：导航「待办」项删除后，待办并入跟踪页的「待办」页签。
+ *  任何仍指向 todo 的深链（通知主操作 / 历史消息）一律落到跟踪页并激活该页签，
+ *  不留在没有入口的独立版块里（保留 VIEWS.todo 只为「只清入口不清数据」）。 */
 function gotoView(view) {
+  if (view === "todo") {
+    state.view = "project";
+    if (window.__PV && window.__PV.openTodoTab) window.__PV.openTodoTab();
+    document.querySelectorAll("#nav button").forEach((b) =>
+      b.setAttribute("aria-current", String(b.dataset.view === "project")));
+    render();
+    return;
+  }
   state.view = view;
   document.querySelectorAll("#nav button").forEach((b) =>
     b.setAttribute("aria-current", String(b.dataset.view === view)));
@@ -1049,26 +1112,6 @@ function bindSubsidyExportControls() {
   });
 }
 
-/** v3.3.1 · 线索转待办入口：公告清单页删除后保留，挂在项目进程视图下方。 */
-function bindLeadActions() {
-  document.querySelectorAll("[data-lead-act]").forEach((b) => {
-    b.addEventListener("click", async () => {
-      b.disabled = true;
-      try {
-        const r = await invoke("intel_lead_act", { action: b.dataset.leadAct, key: b.dataset.leadKey });
-        if (r?.todo) alert(`已生成待办：${r.todo.title}\n截止 ${r.todo.due_date} · 负责人 ${r.todo.owner}\n下一步：${r.todo.next_action}`);
-        await loadLeads();
-        render("reflow");
-      } catch (err) {
-        alert("操作失败：" + err);
-        b.disabled = false;
-      }
-    });
-  });
-  $("#leads-retry")?.addEventListener("click", async () => { await loadLeads(); render("reflow"); });
-  $("#leads-reload")?.addEventListener("click", async () => { await loadLeads(); render("reflow"); });
-}
-
 function bindView() {
   if (state.view === "add") {
     $("#add-go")?.addEventListener("click", async () => {
@@ -1115,10 +1158,9 @@ function bindView() {
   }
 
   if (state.view === "intel") {
-    // v3.3.1 · 公告清单页删除：本分支只留项目进程视图绑定 + 线索转待办；
+    // v3.3.1 · 公告清单页删除：本分支只留项目进程视图绑定（线索区已在 __IP.bind 内绑定）；
     //   采集/源站状态/补贴导出控件已迁设置页（bindIntelCollectControls 等）。
     if (window.__IP) window.__IP.bind();
-    bindLeadActions();
     return;
   }
 
@@ -1618,7 +1660,7 @@ $("#nav").addEventListener("click", async (e) => {
   document.querySelectorAll("#nav button").forEach((b) =>
     b.setAttribute("aria-current", String(b === btn)));
   // FR-2/FR-1：进入情报/监控视图时按需拉取（离线失败只影响本视图）
-  if (state.view === "intel") { await loadIntelByMode(); await loadLeads(); }
+  if (state.view === "intel") await loadIntelByMode();
   if (state.view === "dealer" || state.view === "monitor") await loadDealer(); // v3.4.0 · W6
   render();
 });

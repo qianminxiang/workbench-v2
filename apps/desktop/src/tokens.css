@@ -528,36 +528,144 @@ tr:hover td { background: color-mix(in srgb, var(--bg-card) 94%, var(--border-de
 }
 .wb-toast[hidden] { display: none; }
 
-/* ── 网点 · 方案C 全省分布（2026-11-28 用户拍板，替代三级树）── */
+/* ── 渠道网点 · 2026-12-01 FR-1 五项改版（等宽网格 + 下钻到网点 + 年度统计条）──
+   排版判据（用户 01:33 原话「排版很奇怪，按正常平均比例重新做」）：
+   块宽与块高**都由网格决定，不由数量决定**——数量只走徽标数字。
+   （旧方案C `flex-basis = 占比%` 已废；同样禁止把数量编码进块高：
+     宿州 23 家 vs 铜陵 3 家会差近 8 倍，那是把参差从宽度搬到了高度。） */
 .dl-province { padding: 4px 0; }
-.dl-city-row { display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px; }
+/* 等宽：auto-fill + minmax 让每列严格同宽，列数随容器宽度变化、与网点数无关 */
+.dl-city-row {
+  display: grid; gap: var(--sp-2); align-items: start;
+  grid-template-columns: repeat(auto-fill, minmax(152px, 1fr));
+}
+/* 展开态占满整行：否则同一 grid 行内其余块被拉伸成等高空白列，
+   而展开内容挤在 169px 窄列里变成细长条——两种都是「排版奇怪」，必须避免。 */
+.dl-city[open] { grid-column: 1 / -1; }
 .dl-city {
-  flex-grow: 1; min-width: 64px; margin: 0;
+  margin: 0; min-width: 0;
   border: var(--w-rule) solid var(--border-default); border-radius: var(--radius-card);
-  background: var(--bg-inset); overflow: hidden;
+  background: var(--bg-card); overflow: hidden;
+  transition: border-color var(--motion-micro) ease, box-shadow var(--motion-micro) ease;
 }
 .dl-city > summary {
   cursor: pointer; user-select: none; list-style: none;
-  display: flex; align-items: center; gap: 6px;
-  padding: 6px 8px; background: var(--bg-card);
+  display: flex; align-items: center; gap: var(--sp-2);
+  padding: 10px var(--sp-3); background: transparent;
 }
 .dl-city > summary::-webkit-details-marker { display: none; }
-.dl-city > summary:hover { border-color: var(--brand-line); }
-.dl-city-name { font-weight: 600; font-size: 12px; color: var(--text-1);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-city:hover { border-color: var(--brand-line); box-shadow: var(--shadow-card); }
+.dl-city[open] { border-color: var(--brand-line); }
+.dl-city > summary:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+.dl-city-name {
+  font-weight: 600; font-size: var(--fs-card-title); color: var(--text-1);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+/* 数量徽标：图形承载，文字成员用 --brand-text（浅底 ≥4.5:1） */
 .dl-badge {
-  margin-left: auto; font-size: 11px; padding: 0 6px; border-radius: 8px;
-  background: var(--brand-liner); border: var(--w-rule) solid var(--brand-line); color: var(--brand-text);
+  margin-left: auto; flex: none; min-width: 26px; text-align: center;
+  font-family: var(--font-mono); font-size: var(--fs-mini); line-height: 18px;
+  padding: 0 7px; border-radius: var(--radius-badge);
+  background: var(--brand-liner); border: var(--w-rule) solid var(--brand-line);
+  color: var(--brand-text);
 }
 .dl-city[open] > summary { border-bottom: var(--w-rule) solid var(--border-default); }
-.dl-districts { margin: 0; padding: 6px 8px 8px; list-style: none; }
-.dl-districts li { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+/* 区县按多列铺开（展开后横向空间足够，不必堆成单列） */
+.dl-districts {
+  margin: 0; padding: var(--sp-3) var(--sp-3) var(--sp-3); list-style: none;
+  background: var(--bg-inset);
+  display: grid; gap: 0 var(--sp-4);
+  grid-template-columns: repeat(auto-fill, minmax(246px, 1fr));
+}
+.dl-district-row { padding: 6px 0; border-bottom: var(--w-rule) dashed var(--border-default); }
+.dl-district-row:last-child { border-bottom: none; padding-bottom: 0; }
+.dl-districts li { list-style: none; }
+.dl-name {
+  display: inline-block; font-size: var(--fs-th); color: var(--text-2);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dl-count { display: inline-block; margin-left: var(--sp-2); font-size: var(--fs-mini); color: var(--text-3); }
 .dl-bar {
   display: inline-block; height: 8px; border-radius: 4px; flex: none;
   background: linear-gradient(90deg, var(--brand), var(--brand-deep));
 }
-.dl-name { font-size: 12px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dl-count { font-size: 11px; color: var(--text-3); margin-left: auto; flex: none; }
+
+/* ── 网点条目（下钻第三层：公司名 / 标签 / 区县·地址 / 电话 / 官网）── */
+.dl-dealer-list { margin: 6px 0 0; padding: 0; list-style: none; }
+.dl-dealer {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px var(--sp-2);
+  padding: 5px 0 5px var(--sp-3); margin: 0;
+  border-left: 2px solid var(--brand-line);
+}
+.dl-dealer + .dl-dealer { border-top: var(--w-rule) solid var(--border-default); }
+.dl-dealer-name {
+  font-size: var(--fs-th); font-weight: 600; color: var(--text-1);
+  overflow-wrap: anywhere; flex: 1 1 100%;
+}
+.dl-tag {
+  font-size: var(--fs-mini); line-height: 16px; padding: 0 6px;
+  border-radius: var(--radius-badge);
+  background: var(--brand-liner); color: var(--brand-text);
+  border: var(--w-rule) solid var(--brand-line);
+}
+.dl-dealer-meta { font-size: var(--fs-mini); color: var(--text-3); overflow-wrap: anywhere; }
+.dl-phone { font-size: var(--fs-mini); color: var(--text-2); }
+.dl-ext {
+  margin-left: auto; flex: none; font-size: var(--fs-mini); line-height: 16px;
+  padding: 0 7px; border-radius: var(--radius-badge); text-decoration: none;
+  color: var(--brand-text); background: var(--bg-card);
+  border: var(--w-rule) solid var(--brand-line);
+}
+.dl-ext:hover { background: var(--brand-liner); border-color: var(--brand); }
+.dl-ext:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+
+/* ── 退化说明（显性标注，不允许静默降级）── */
+.dl-ext-note {
+  margin: var(--sp-3) 0 0; padding: var(--sp-2) var(--sp-3);
+  font-size: var(--fs-mini); line-height: 18px; color: var(--text-2);
+  background: var(--bg-inset); border-left: var(--w-alert-strip) solid var(--warn-amber);
+  border-radius: 0 var(--radius-card) var(--radius-card) 0;
+}
+.dl-ext-note b { color: var(--text-1); font-weight: 600; }
+
+/* ── 年度累计统计条（改版④）：一处「年度一共增减了多少家」的按年汇总 ── */
+.dl-year {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px var(--sp-2);
+  margin: var(--sp-3) 0 0; padding: var(--sp-3) var(--sp-4);
+  background: linear-gradient(180deg, var(--bg-card), var(--bg-inset));
+  border: var(--w-rule) solid var(--border-default); border-radius: var(--radius-card);
+  border-left: var(--w-board-strip) solid var(--brand);
+  box-shadow: var(--shadow-card);
+}
+.dl-year-main { font-size: var(--fs-card-title); font-weight: 600; color: var(--text-1); }
+.dl-year-num {
+  font-family: var(--font-mono); font-size: 21px; line-height: 24px; font-weight: 700;
+}
+.dl-year-add { color: var(--ok-text); }
+.dl-year-sub-num { color: var(--danger); }
+.dl-year-sep { font-size: var(--fs-mini); color: var(--text-3); }
+.dl-year-net {
+  margin-left: auto; flex: none;
+  font-size: var(--fs-mini); color: var(--text-2); padding-right: var(--sp-2);
+}
+.dl-year-net b { font-family: var(--font-mono); font-size: 15px; color: var(--text-1); }
+.dl-year-since {
+  flex: none; font-size: var(--fs-mini); color: var(--text-3);
+  padding: 1px 7px; border-radius: var(--radius-badge);
+  background: var(--bg-inset); border: var(--w-rule) solid var(--border-default);
+}
+.dl-year--pending {
+  background: var(--bg-inset); border-left-color: var(--border-strong); box-shadow: none;
+}
+.dl-year--pending .dl-year-sub { font-size: var(--fs-mini); color: var(--text-2); }
+/* 口径说明行：小字弱化，不与主数字抢注意力 */
+.dl-year-note {
+  margin: 6px 0 0; font-size: var(--fs-mini); line-height: 17px; color: var(--text-3);
+}
+/* 本周比对的两个增减数：沿用既有语义色，弱化到 mini 字号 */
+.dl-delta-add { color: var(--ok-text); }
+.dl-delta-del { color: var(--danger); }
+
 
 /* ── 网点三级树（v2.2 旧形态，方案C 上线后由页签内容整体替换，样式保留供回退参考）── */
 .tree-city, .tree-district { margin: 2px 0; }
@@ -1083,6 +1191,39 @@ tr:hover td { background: color-mix(in srgb, var(--bg-card) 94%, var(--border-de
 .ip-toolbar-msg { font-size: 12px; color: var(--ip-text-muted); }
 .ip-toolbar-msg[data-tone="err"] { color: var(--ip-error); }
 .ip-toolbar-msg[data-tone="ok"] { color: var(--ip-success); }
+
+/* ── v3.5.2 · 线索区（旧「线索转待办」面板退役后并入本视图）────────────────────
+ *  折叠区挂在方案 A 主从双栏下方：不参与 .ip-wrap 网格、不挤主进程轴。
+ *  视觉沿用本视图既有语言——卡片 1px 描边、零投影、色 + 文字双编码。 */
+.ip-leads {
+  margin-top: 12px;
+  background: var(--ip-card);
+  border: 1px solid var(--ip-border-card);
+  border-radius: 6px;
+}
+.ip-leads-head {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  width: 100%; box-sizing: border-box;
+  font: inherit; font-size: 13px;
+  padding: 10px 14px; cursor: pointer; text-align: left;
+  background: transparent; color: var(--ip-text-primary);
+  border: 0; border-radius: 6px;
+}
+.ip-leads-head:focus-visible { outline: 2px solid var(--ip-link); outline-offset: 1px; }
+.ip-leads-counts { font-size: 12px; color: var(--ip-text-muted); }
+.ip-leads[data-ip-leads-open="true"] .ip-leads-head { border-bottom: 1px solid var(--ip-divider); border-radius: 6px 6px 0 0; }
+.ip-lead-list { padding: 10px 14px 14px; display: flex; flex-direction: column; gap: 8px; }
+.ip-lead {
+  border: 1px solid var(--ip-border-card);
+  border-radius: 6px;
+  background: var(--ip-card-muted);
+  padding: 10px 12px;
+}
+.ip-lead-head { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+.ip-lead-title { font-size: 13px; font-weight: 600; line-height: 1.5; color: var(--ip-text-primary); min-width: 0; overflow-wrap: anywhere; flex: 1; }
+.ip-lead-meta { font-size: 12px; color: var(--ip-text-secondary); line-height: 1.6; margin-top: 4px; overflow-wrap: anywhere; }
+.ip-lead-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.ip-lead-state { font-size: 12px; color: var(--ip-text-muted); }
 
 /* ── 呈现形态切换（L2 情报顶部） ── */
 .ip-switch { display: inline-flex; border: 1px solid var(--ip-border-clickable); border-radius: 4px; overflow: hidden; }

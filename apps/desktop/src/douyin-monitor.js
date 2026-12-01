@@ -396,7 +396,7 @@
       <div class="settings-row" style="flex-wrap:wrap" id="dy-month">
         <span><b>本月汇总</b>：召回 ${sum.recalled} · 已筛 ${sum.byState[ST.SCREENED]} · 已忽略 ${sum.byState[ST.IGNORED]} · 未筛 ${sum.byState[ST.UNSORTED]} · 人工筛判率 ${rate}（未动 ${sum.untouched} 条）</span>
       </div>
-      <div class="mini text-3">属地筛判靠人工：免费通道无作者属地能力，不做自动化属地告警（召回噪声率高，以人工筛判为准）；转待办后到「待办」版块跟进。</div>
+      <div class="mini text-3">属地筛判靠人工：免费通道无作者属地能力，不做自动化属地告警（召回噪声率高，以人工筛判为准）；转待办后到「跟踪 · 待办页签」跟进。</div>
     </div>`;
   };
 

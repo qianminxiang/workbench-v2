@@ -36,6 +36,9 @@
     detail: null,             // 待办 id | null（详情二级页）
     projects: null,           // 归属项目下拉缓存（project_list）
     detailData: null, detailErr: "",
+    // v3.5.2 · 宿主（2026-12-01 用户拍板：待办版块并入跟踪版块）
+    //   "view" = 独立版块（main 整页）；"tab" = 跟踪页「待办」页签（只换页签那一段）。
+    host: "view",
   };
 
   // ── 工具（同 PV：app.js 全局在调用期已就绪） ──────────────────────────────
@@ -62,9 +65,21 @@
     refresh();
   }
 
+  /** 重渲染当前宿主。v3.5.2：原判据是「导航待办项 aria-current 为真才刷新」——
+   *  待办并入跟踪页、导航项删除后该判据恒假，筛选/闭环/新建后的刷新会静默失效
+   *  （页面停在旧数据上）。改为按宿主动态取容器：页签只换 `#pv-todo-body` 那一段，
+   *  不重排整页、不动分段控件与 Bento；独立版块仍换 main 整页。 */
   function refresh() {
+    if (st.host === "tab") {
+      const body = document.getElementById("pv-todo-body");
+      // 页签宿主未就位（还没渲染到这一页签）：本次不刷，绝不回落到 main 整页覆盖
+      if (!body) return;
+      body.innerHTML = TV.view();
+      TV.bind();
+      return;
+    }
     const main = document.getElementById("main");
-    if (!main || !document.querySelector('[data-view="todo"][aria-current="true"]')) return;
+    if (!main) return;
     main.innerHTML = TV.view();
     TV.bind();
   }
@@ -185,6 +200,15 @@
     return st.detail ? detailView() : listView();
   };
 
+  /** v3.5.2 · 页签入口（跟踪页「待办」页签调用）：与独立版块同一份状态、同一套渲染，
+   *  只是重渲染的落点不同（页签正文段而非 main 整页）。宿主切换时清掉详情二级页——
+   *  「详情」是整页形态，混进页签会盖掉分段控件；离开或回来都按列表态重进。 */
+  TV.viewTab = function viewTab() {
+    if (st.host !== "tab") { st.host = "tab"; st.detail = null; st.detailData = null; }
+    if (!st.loaded && !st.error) load(); // 首载（异步，先出骨架）
+    return st.detail ? detailView() : listView();
+  };
+
   TV.bind = function bind() {
     $all("#td-retry").forEach((b) => b.addEventListener("click", () => load(true)));
     $all(".td-go-diag").forEach((b) => b.addEventListener("click", () => gotoView("settings")));
@@ -207,14 +231,14 @@
       st.filter = b.dataset.tdF; refresh();
     }));
     $all("[data-td-detail]").forEach((b) => b.addEventListener("click", () => openDetail(b.dataset.tdDetail)));
-    $all("#td-back").forEach((b) => b.addEventListener("click", () => { st.detail = null; st.detailData = null; refresh(); }));
+    $all("#td-back").forEach((b) => b.addEventListener("click", () => backToList()));
     $all("#td-close").forEach((b) => b.addEventListener("click", async (e) => {
       const btn = e.target; btn.disabled = true; btn.textContent = "闭环中…";
       try {
         await invoke("update_item", { itemId: st.detail, progressPct: null, status: "已闭环", note: null });
         toast("已闭环");
-        st.loaded = false; st.detail = null; st.detailData = null;
-        load(true);
+        backToList();          // 复位详情后按当前宿主重渲染（页签宿主回到列表态）
+        st.loaded = false; load(true);
       } catch (err) {
         toast("闭环失败：" + err, 4000);
         btn.disabled = false; btn.textContent = "标记闭环";
@@ -228,16 +252,35 @@
     $all("#td-new").forEach((b) => b.addEventListener("click", openNewModal));
   };
 
+  /** 进详情二级页。v3.5.2：在跟踪页「待办」页签里，详情是整页形态（有返回条、无分段控件），
+   *  只换 `#pv-todo-body` 会把返回条和标题挤在页签正文里、回不到分段控件上方——
+   *  所以页签宿主改走整页重渲染（分段控件由 __PV 重新出，返回时仍回到待办页签）。
+   *  独立版块宿主维持原行为（refresh 换 main 整页）。 */
   function openDetail(id) {
     const t = (st.todos || []).find((x) => x.id === id);
     if (!t) return;
     st.detail = id; st.detailData = t;
-    refresh();
+    if (st.host === "tab" && window.__PV && window.__PV.renderPage) window.__PV.renderPage("reflow");
+    else refresh();
   }
 
-  /** app.js render() 每帧调用：切走待办版块时拆除本模块浮层。 */
+  /** 关掉详情二级页（返回列表）。页签宿主同上去整页渲染，回到页签的列表态。 */
+  function backToList() {
+    st.detail = null; st.detailData = null;
+    if (st.host === "tab" && window.__PV && window.__PV.renderPage) window.__PV.renderPage("reflow");
+    else refresh();
+  }
+
+  /** app.js render() 每帧调用：切走待办时拆除本模块浮层。v3.5.2 起待办有两个宿主：
+   *  ① 独立版块（state.view === "todo"）——视图变了要拆浮层并复位详情；
+   *  ② 跟踪页「待办」页签（state.view === "project" 且分段控件当前页签就是待办）——
+   *     这仍在本版块里，浮层与详情都要留着（切页签来回不该把正在填的弹层拆掉）。
+   *  判据不能只看 state.view：页签宿主下它是 "project"，照旧判法会把弹层误拆。 */
   TV.sync = function sync(view) {
-    if (view !== "todo") { $all(".td-mask").forEach((m) => m.remove()); st.detail = null; st.detailData = null; }
+    if (view === "todo") return;
+    if (view === "project" && window.__PV && window.__PV.inTodoTab && window.__PV.inTodoTab()) return;
+    $all(".td-mask").forEach((m) => m.remove());
+    st.detail = null; st.detailData = null;
   };
 
   // ── 新建待办弹层（§3.2 标题行「新建待办」） ───────────────────────────────

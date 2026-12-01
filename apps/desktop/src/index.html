@@ -97,8 +97,9 @@
          原「任务」版块改为「跟踪」（data-view=project 不动，只改文案），
          原「跟踪」版块（原情报）改为「招标」（data-view=intel 不动）。 -->
     <button data-view="project" aria-current="true"><svg class="ico" aria-hidden="true"><use href="#ic-radar"/></svg>跟踪</button>
-    <!-- W5：待办为第二入口（规格 §2.1，位于跟踪之后） -->
-    <button data-view="todo"><svg class="ico" aria-hidden="true"><use href="#ic-bell"/></svg>待办</button>
+    <!-- v3.5.2（2026-12-01 用户拍板）：导航「待办」项删除——待办版块并入「跟踪」页，
+         作为分段控件的第四个页签（全年河流 / 列表 / 时间线 / 待办）并列。
+         VIEWS.todo 与 viewTodo 保留（只清入口不清数据：通知深链等仍能到达）。 -->
     <!-- 2026-11-28 用户标注（图）：导航「情报」名称改为「跟踪」；2026-11-30 再改为「招标」。
          data-view 键与视图函数名（viewIntel）不动，只改展示文案。 -->
     <button data-view="intel"><svg class="ico" aria-hidden="true"><use href="#ic-radar"/></svg>招标</button>

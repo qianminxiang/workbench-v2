@@ -433,6 +433,36 @@
     stageFilter: "",    // 阶段筛选（六段 key；空 = 全部）
     page: 1,            // 分批 200 项目分页 20/页（规格 §5 极端项）
     flash: "",          // 底部工具条提示 {tone, text}
+    // v3.5.2 · 线索区（原 app.js 旧「线索转待办」面板退役后并入本视图）
+    leads: null,        // null = 未加载；[] = 真的没有线索
+    leadsError: "",     // 非空 = 读失败，如实显示（不伪装成"没有线索"）
+    leadsOpen: false,   // 折叠区展开态（默认收起：项目进程仍是主场，不破坏方案 A）
+  };
+
+  const LEAD_STATE_ZH = { discovered: "待确认", confirmed: "已确认", rejected: "已忽略", todoed: "已转待办" };
+  IP.LEAD_STATE_ZH = LEAD_STATE_ZH;
+
+  /** 读线索池。`intel_leads_get` 是既有命令（旧面板用的同一条），只读、不改数据层。
+   *  读失败与「确实没有线索」严格分开措辞（同项目列表口径）。 */
+  IP.loadLeads = async function loadLeads() {
+    const st = IP.state;
+    st.leadsError = "";
+    try {
+      const r = await window.__TAURI__.core.invoke("intel_leads_get");
+      st.leads = (r && r.leads) || [];
+    } catch (e) {
+      st.leads = null;
+      st.leadsError = String(e || "读取失败");
+    }
+    return st.leads;
+  };
+
+  /** 按线索键取当前状态。key 与项目键同口径（code:/fp:/body:），但**不是每个项目都有
+   *  线索记录**（只有 Core 且带两级命中依据的公告才进池），所以取不到就是 null——
+   *  调用方必须区分「没有线索记录」与「线索是待确认」。 */
+  IP.leadOf = function leadOf(key) {
+    const all = IP.state.leads || [];
+    return all.find((l) => l.dedup_key === key) || null;
   };
 
   const PAGE_SIZE = 20;
@@ -453,6 +483,9 @@
     }
     // 手动档案并进列表（规格 A-6 口径 4：计入默认列表统计与计数，单独标「手动」chip）
     await IP.mergeManual();
+    // 线索池同批加载：旧「线索转待办」面板退役后，线索区并进本视图，
+    // 转待办入口的前置校验也要读它（读失败不阻塞项目列表，错误单独呈现）。
+    await IP.loadLeads();
     st.loading = false;
     return st.projects;
   };
@@ -609,7 +642,9 @@
         </div>`;
       }
     }
-    return themed() + inner + `<div class="ip-filterslot">${filterBar()}</div></div>`;
+    // v3.5.2：线索区挂在主从双栏下方（折叠区，默认收起）——旧「线索转待办」面板退役后的承接处。
+    //  放在 .ip-wrap 之外：网格仍是 340px + 自适应两列，不因线索区被挤成三列（不破坏方案 A）。
+    return themed() + inner + leadsSection() + `<div class="ip-filterslot">${filterBar()}</div></div>`;
   };
 
   function filterBar() {
@@ -623,6 +658,80 @@
       <button class="ip-navchip" id="ip-reload2">刷新</button>
     </div>`;
   };
+
+  /* ── v3.5.2 · 线索区（旧「线索转待办」面板退役后并入本视图）──────────────────
+   *  并法从轻：折叠区挂在方案 A 主从双栏**下方**，不塞主进程轴、不动 .ip-wrap 网格。
+   *  承载旧面板的全部有价值能力：线索卡字段（标题/单位/地区/日期/金额/判重层/原文链接）、
+   *  「确认 / 忽略 / 转待办」三动作、四态计数（待确认/已确认/已转待办/已忽略）。
+   *
+   *  **界面层不做去重隐藏**：线索池里同标题同日期的两条（数据层真重复）如实逐条渲染，
+   *  渲染层不合并、不隐藏——去重是数据层的事，藏进界面代码等于把真实数据问题埋起来。
+   *  —— 见 intel-projects.test.cjs 的线索区守卫断言。 */
+  function leadCounts(leads) {
+    const c = { discovered: 0, confirmed: 0, rejected: 0, todoed: 0 };
+    leads.forEach((l) => { if (c[l.state] != null) c[l.state] += 1; });
+    return c;
+  }
+
+  /** 单条线索卡：状态 chip + 四字段 + 判重层 + 原文链接 + 状态对应的动作。
+   *  discovered → 「✓ 确认 / ✗ 忽略」；confirmed → 「→ 转待办 / ✗ 忽略」；
+   *  todoed / rejected → 只显示状态（落地态/终态没有下一步动作）。 */
+  function leadCard(l) {
+    const zh = IP.LEAD_STATE_ZH[l.state] || l.state;
+    const key = esc(l.dedup_key);
+    const CHIP = { discovered: " ip-chip--warn", confirmed: " ip-chip--cur", todoed: " ip-chip--done", rejected: " ip-chip--hit" };
+    const acts = l.state === "discovered"
+      ? `<button class="ip-btn--secondary ip-btn" data-ip-lead-act="confirm" data-ip-lead-key="${key}">✓ 确认</button>
+         <button class="ip-btn--text ip-btn" data-ip-lead-act="reject" data-ip-lead-key="${key}">✗ 忽略</button>`
+      : l.state === "confirmed"
+        ? `<button class="ip-btn" data-ip-lead-act="todo" data-ip-lead-key="${key}">→ 转待办</button>
+           <button class="ip-btn--text ip-btn" data-ip-lead-act="reject" data-ip-lead-key="${key}">✗ 忽略</button>`
+        : `<span class="ip-chip${CHIP[l.state] || ""}">${esc(zh)}</span>`;
+    return `<div class="ip-lead" data-ip-lead="${key}">
+      <div class="ip-lead-head">
+        <span class="ip-lead-title">${esc(l.title)}</span>
+        <span class="ip-chip${CHIP[l.state] || ""}">${esc(zh)}</span>
+      </div>
+      <div class="ip-lead-meta">${esc(l.org || "单位缺失")} · ${esc(l.area || "地区缺失")} · ${esc(l.date || "日期缺失")}${l.amount ? " · " + esc(l.amount) : ""}</div>
+      <div class="ip-lead-meta">判重层：${esc(l.dedup_layer)}${l.needs_primary_confirm ? " · 辅源线索（须主源确认后才可派发）" : ""} · <a class="ip-link" href="${esc(l.url || "#")}" target="_blank" rel="noopener">原文链接</a></div>
+      <div class="ip-lead-acts"><span class="ip-lead-state">状态：${esc(zh)}</span>${acts}</div>
+    </div>`;
+  }
+
+  function leadsSection() {
+    const s = st();
+    const leads = s.leads || [];
+    const c = leadCounts(leads);
+    const open = !!s.leadsOpen;
+    const head = `<button class="ip-leads-head" id="ip-leads-toggle" aria-expanded="${open}">
+      <b>线索转待办</b>
+      <span class="ip-leads-counts">待确认 ${c.discovered} · 已确认 ${c.confirmed} · 已转待办 ${c.todoed} · 已忽略 ${c.rejected}</span>
+      <span style="flex:1"></span>
+      <span class="ip-link">${open ? "收起" : "展开"}</span>
+    </button>`;
+    let body = "";
+    if (open) {
+      if (s.leadsError) {
+        // 读失败与「确实没有线索」严格分开措辞（同项目列表口径，不伪装成空态）
+        body = `<div class="ip-empty">
+          <b style="color:var(--ip-error)">线索池读取失败</b><br>
+          <span style="font-size:12px">${esc(s.leadsError)}</span><br>
+          这不是「没有线索」——是本地库没能读出线索池。
+          <div style="margin-top:12px"><button class="ip-btn--secondary ip-btn" data-ip-leads-retry="1">重试</button></div>
+        </div>`;
+      } else if (s.leads === null) {
+        body = `<div class="ip-empty">线索池尚未加载。<button class="ip-btn--secondary ip-btn" data-ip-leads-retry="1" style="margin-left:8px">加载</button></div>`;
+      } else {
+        body = leads.length
+          ? `<div class="ip-lead-list">${leads.map(leadCard).join("")}</div>`
+          : `<div class="ip-empty">暂无线索——采集运行后按三层去重自动产生。</div>`;
+      }
+    }
+    return `<section class="ip-leads" data-ip-leads-open="${open ? "true" : "false"}">
+      ${head}${body}
+    </section>`;
+  }
+  IP.leadsSection = leadsSection;
 
   /** 强命中候选（归一化键完全相等，口径：只画强命中）。排除已忽略与自身。 */
   IP.candidatesOf = function candidatesOf(p) {
@@ -934,18 +1043,81 @@
 
     // ── 底部工具条：转待办 / 标记相关·无关 / 导出 ──
     const sel = (IP.state.projects || []).find((p) => p.project_key === IP.state.selected);
-    q("#ip-to-todo")?.addEventListener("click", () => {
-      if (!sel) return;
-      if (sel.manual) {
+
+    /* ── 转待办入口前置校验（v3.5.2 · 范围 5）───────────────────────────────
+     *  后端的 `generate_todo` 在「待确认 / 已忽略 / 辅源未主源确认」三种情形一律拒单，
+     *  但那是**填完整张表单点生成**之后才报错——用户白填一场（截图 2：五河县那条待确认，
+     *  填完负责人/优先级/截止才被拦「未经用户确认，不进待办」）。
+     *  这里在**打开弹窗之前**就先把不可能派发的情形判定清楚：
+     *    ① 无线索行（项目未进线索池）→ 直接拦，不开表单（后端把它视同未确认，同样拒单）
+     *    ② 已忽略（终态）→ 直接拦
+     *    ③ 辅源须主源确认 → 开弹窗但只给说明，不给「生成待办」
+     *    ④ 待确认 → 开弹窗，但先引导确认（一键确认后自动回到可派发表单）
+     *  只有 ⑤「已确认 / 已转待办」才真正把表单打开给用户填。 */
+    function todoGuard(key) {
+      const lead = IP.leadOf(key);
+      if (!lead) {
+        setFlash("err", "该项目还没有线索记录（未进线索池，非核心命中或无两段证据），不能转待办。");
+        return { blocked: true };
+      }
+      if (lead.state === "rejected") {
+        setFlash("err", "该线索已被忽略（终态），不再生成待办。需要的话请在数据层重采后再试。");
+        return { blocked: true };
+      }
+      if (lead.needs_primary_confirm) {
+        return {
+          banner: `<div class="ip-hintbar" data-ip-todo-guard="aux" style="margin:0 0 10px">
+            <span>该线索来自辅源（聚合站）：须先由主源落地确认，不单独派发待办。</span></div>`,
+          disableGo: true,
+        };
+      }
+      if (lead.state === "discovered") {
+        return {
+          banner: `<div class="ip-hintbar" data-ip-todo-guard="discovered" style="margin:0 0 10px">
+            <span>线索状态为「待确认」——未经确认不进待办。请先点右侧「确认」再填表单。</span>
+            <button class="ip-btn ip-btn--secondary" id="ip-t-confirm-first" style="padding:4px 10px;font-size:12px">确认该线索</button></div>`,
+          disableGo: true,
+        };
+      }
+      return {};
+    }
+
+    /** 唯一转待办入口：工具条「转待办」与线索卡「→ 转待办」都走这里。 */
+    function openTodoFor(key, project) {
+      if (!key) return;
+      if (project && project.manual) {
         setFlash("err", "手动建档项目没有公告来源，转待办需先合并公告（对照合并后可用）。");
         return;
       }
-      IP.openModal(IP.todoPanel(sel));
+      const g = todoGuard(key);
+      if (g.blocked) return;
+      const mask = IP.openModal(IP.todoPanel(project || { project_name: "" }));
+      if (g.banner) {
+        const sub = mask.querySelector(".ip-modal-sub");
+        if (sub) sub.insertAdjacentHTML("afterend", g.banner);
+        // 前置校验没通过时「生成待办」不可点：不给「填完才报错」留任何路径。
+        const go = mask.querySelector("#ip-t-go");
+        if (go && g.disableGo) { go.disabled = true; go.setAttribute("aria-disabled", "true"); }
+      }
       q("#ip-t-cancel")?.addEventListener("click", IP.closeModal);
+      q("#ip-t-confirm-first")?.addEventListener("click", async () => {
+        try {
+          await window.__TAURI__.core.invoke("intel_lead_act", { action: "confirm", key });
+          await IP.loadLeads();
+          IP.closeModal();
+          setFlash("ok", "已确认该线索——请再填负责人 / 优先级 / 截止后生成待办");
+          rerender();
+          openTodoFor(key, project);   // 回到可派发表单（此时状态已是已确认）
+        } catch (e) { setFlash("err", "确认失败：" + e); }
+      });
       q("#ip-t-go")?.addEventListener("click", async () => {
         const msg = q("#ip-t-msg");
-        const nodes = (sel.nodes || []);
+        const nodes = (project && project.nodes) || [];
         if (!nodes.length) { msg.textContent = "该项目没有公告节点，无法生成待办。"; msg.style.color = "var(--ip-error)"; return; }
+        // 二次校验（防状态在弹窗开着时被别处改回）：仍然拦在提交前，不让后端那条错误成为第一条反馈。
+        const recheck = todoGuard(key);
+        if (recheck.blocked) { IP.closeModal(); return; }
+        if (recheck.disableGo) { msg.textContent = "线索状态未满足派发条件，请先完成后置步骤（见上方提示）。"; msg.style.color = "var(--ip-warning)"; return; }
         // 走既有线索通道：intel_lead_act（key 必须是线索 dedup_key）。项目键与线索键同口径
         // （`code:` / `fp:` / `body:` 前缀，见 intel_store 注释），因此直接用 project_key。
         msg.textContent = "正在生成…";
@@ -955,17 +1127,57 @@
         const due = q("#ip-t-due").value;
         try {
           const r = await window.__TAURI__.core.invoke("intel_lead_act", {
-            action: "todo", key: sel.project_key, owner: ownerRaw || null,
+            action: "todo", key, owner: ownerRaw || null,
           });
           IP.closeModal();
           const tid = r && r.todo && r.todo.todo_id ? "：" + r.todo.todo_id : "";
           setFlash("ok", `已生成待办${tid}（优先级 ${pri}，负责人 ${ownerRaw || "未分配池"}${due ? "，截止 " + due : "，无截止"}）`);
+          // 状态已变为「已转待办」：刷新线索池，让折叠区计数与卡片状态同步（不留旧态）
+          IP.loadLeads().then(() => rerender());
         } catch (e) {
           msg.textContent = "生成失败：" + e;
           msg.style.color = "var(--ip-error)";
         }
       });
+    }
+
+    q("#ip-to-todo")?.addEventListener("click", () => {
+      if (!sel) return;
+      openTodoFor(sel.project_key, sel);
     });
+
+    /* ── 线索区绑定（v3.5.2）：折叠开关 / 确认·忽略·转待办 / 重试 ──────────────
+     *  这是旧「线索转待办」面板（app.js viewLeads）退役后的唯一下落：
+     *  动作一律走既有 `intel_lead_act`（数据层与命令口径不动，范围 4）。 */
+    q("#ip-leads-toggle")?.addEventListener("click", () => {
+      IP.state.leadsOpen = !IP.state.leadsOpen;
+      rerender();
+    });
+    qa("[data-ip-leads-retry]").forEach((b) => b.addEventListener("click", async () => {
+      await IP.loadLeads();
+      rerender();
+    }));
+    qa("[data-ip-lead-act]").forEach((b) => b.addEventListener("click", async () => {
+      const key = b.dataset.ipLeadKey;
+      const act = b.dataset.ipLeadAct;
+      if (!key) return;
+      if (act === "todo") {
+        // 线索卡转待办：与工具条同一个入口，同样走前置校验（待确认先引导确认）
+        const proj = (IP.state.projects || []).find((p) => p.project_key === key) || null;
+        openTodoFor(key, proj);
+        return;
+      }
+      b.disabled = true;
+      try {
+        await window.__TAURI__.core.invoke("intel_lead_act", { action: act, key });
+        await IP.loadLeads();
+        setFlash("ok", act === "confirm" ? "已确认该线索（可转待办）" : "已忽略该线索（终态，不再出现在待办）");
+        rerender();
+      } catch (e) {
+        b.disabled = false;
+        setFlash("err", (act === "confirm" ? "确认失败：" : "忽略失败：") + e);
+      }
+    }));
 
     qa("[data-ip-mark]").forEach((b) => b.addEventListener("click", async () => {
       if (!sel) return;
