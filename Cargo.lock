@@ -5249,7 +5249,7 @@ dependencies = [
 
 [[package]]
 name = "wb-core"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "calamine",
  "ed25519-dalek",
@@ -5265,7 +5265,7 @@ dependencies = [
 
 [[package]]
 name = "wb-desktop"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -5286,7 +5286,7 @@ dependencies = [
 
 [[package]]
 name = "wbd"
-version = "3.5.2"
+version = "3.5.3"
 dependencies = [
  "ed25519-dalek",
  "rusqlite",
