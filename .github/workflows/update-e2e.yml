@@ -82,6 +82,13 @@ jobs:
         # 2026-11-25 补：TAP 汇总由 guard-gate.cjs 判——跳过数 ≠ 0 / 有失败 / 空集 /
         # 没有汇总行，任一成立即红。被跳过的守卫等于没验，但那会让整轮仍显示 pass，
         # 是最典型的假绿来源。判据只写一份，两条工作流共用。
+        # 2026-12-02 补（巡查发现）：本步骤此前缺 SKIP_LIVE=1 与 --test-reporter=tap，
+        # 而 windows-release.yml:46-71 两者都有 ⇒ 同一 commit 在 e2e 上必红、在发布链上能绿。
+        # 根因：GitHub runner 上 node --test 默认 spec 输出、没有 `# tests` 汇总行，
+        # guard-gate 按 TAP 解析必判「没有汇总行」；且 W9 活站三例在境外 runner 上
+        # 真发 POST 必然超时。此处与发布链对齐，判据本身一字未改。
+        env:
+          SKIP_LIVE: '1'
         shell: pwsh
         run: |
           node --version
@@ -89,11 +96,23 @@ jobs:
                    Sort-Object Name | ForEach-Object { "apps/desktop/$($_.Name)" }
           if ($files.Count -eq 0) { throw "apps/desktop 下没有 *.test.cjs，守卫缺失（不接受空集通过）" }
           Write-Host "待跑守卫 $($files.Count) 个：$($files -join ' ')"
-          node --test $files 2>&1 | Tee-Object -FilePath apps-desktop-guards.tap
+          node --test --test-reporter=tap $files 2>&1 | Tee-Object -FilePath apps-desktop-guards.tap
           $testRc = $LASTEXITCODE
+          Write-Host "=== TAP 汇总行（诊断）==="
+          Select-String -Path apps-desktop-guards.tap -Pattern '^# ' | ForEach-Object { Write-Host $_.Line }
+          Write-Host "=== TAP 非 ok 行（诊断）==="
+          Select-String -Path apps-desktop-guards.tap -Pattern '^not ok|# fail 1|Error|Cannot find module' | Select-Object -First 20 | ForEach-Object { Write-Host $_.Line }
           node apps/desktop/scripts/guard-gate.cjs apps-desktop-guards.tap
           if ($LASTEXITCODE -ne 0) { throw "守卫汇总判据未通过（见上方 ✗ 行）" }
           if ($testRc -ne 0) { throw "前端守卫单测失败（apps/desktop/*.test.cjs）" }
+
+      - name: 归档守卫 TAP（诊断，始终执行）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-guards-tap
+          path: apps-desktop-guards.tap
+          if-no-files-found: warn
 
       - name: 安装 tauri-cli 与 Python 依赖确认
         shell: pwsh
