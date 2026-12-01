@@ -2,7 +2,7 @@
 
 发布日期：2026-12-01
 基线：v3.5.1（2026-11-30）；v3.5.2 在 v3.5.1 基础上做版块内部收拢，数据层不动
-本版门禁：前端守卫 `node --test apps/desktop/*.test.cjs` 120 项（119 过 / 1 红）；唯一红项为 `W9 · 活站实测 luan`（外部站点响应缺 `totalcount`，属**出包前既有项**，非本版回归）。core 单测（wb-core / wbd）由小组长环境代跑，结果以其回传为准
+本版门禁：前端守卫 `node --test apps/desktop/*.test.cjs` **125 项（124 过 / 1 红）**；唯一红项为 `W9 · 活站实测 luan`（外部站点响应缺 `totalcount`，属**出包前既有项**，非本版回归——干净 v3.5.1 基线单跑同用例同样红，已做对照）。core 单测（wb-core / wbd）实跑 **330 项全绿**（293+4+14+8+8+3）
 
 本版承接你 12-01 拍板的两条改版：#846 招标版块下半截旧面板退役、#848 待办版块并入跟踪页。
 
@@ -39,14 +39,14 @@
 
 ## 改版 · 渠道网点（#847 合流）
 
-- 渠道网点视图改版随 #847 一并合入 v3.5.2；该单改动以 #847 的补丁为准，本段不重复描述细节
+- 渠道网点五项改版随 #847 合入 v3.5.2（B 版定稿）：城市卡按 `repeat(auto-fill, minmax(152px, 1fr))` 自适应等宽网格排列，取代原「块宽=占比」flex 布局；年度累计按口径②计（基线周不计，`since`/`as_of` 留空并显性提示「基线周不计」而非 +0/−0）；官网直链指向极飞官网列表页，退化时显性告知不静默降级
 
 ## 门禁与验证
 
-- 前端守卫全量：`node --test apps/desktop/*.test.cjs` → **120 例 / 119 过 / 1 红**；红项 `W9 · 活站实测 luan` 为外部站点响应问题（缺 `totalcount`），v3.5.1 基线同红，**非本版回归**，出包清单里按既有项标注
+- 前端守卫全量：`node --test apps/desktop/*.test.cjs` → **125 例 / 124 过 / 1 红**；红项 `W9 · 活站实测 luan` 为外部站点响应问题（缺 `totalcount`），v3.5.1 基线同红，**非本版回归**，出包清单里按既有项标注
 - 新增两组守卫：#846 零残留 + 线索区并入（`intel-projects.test.cjs` 改写、`intel-leads-merge.test.cjs` 5 例）、#848 跨单交界端到端（`v352-todo-tab-e2e.test.cjs` 2 例，jsdom 真点击：线索确认 → 转待办 → 跟踪页待办页签可见且状态正确；反证待确认不许直接派发）
 - 端到端用例的模块装载改走真实 `<script>` 注入（而非 `win.eval`）：浏览器里 `const $ / render / YEAR` 落在全局词法环境，后加载脚本靠它解析；jsdom 的 `win.eval` 每次是独立作用域、不外泄，改真 script 后才与浏览器同构
-- Rust 侧（wb-core / wbd）：本版**未改 Rust 代码**，`cargo test` 由小组长环境代跑
+- Rust 侧（wb-core / wbd）：本版**含 Rust 改动**（渠道网点年度累计：`crates/wb-core/src/intel.rs` 新增 `DealerYearStat` 与 `accumulate_dealer_year`，`src-tauri/src/lib.rs` 增命令注册），`cargo test -p wb-core` 实跑 **330 项全绿**
 
 ## 升级说明
 
