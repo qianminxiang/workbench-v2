@@ -1013,8 +1013,11 @@ fn spawn_dealer_run(app: tauri::AppHandle, manual: bool) {
             Ok(nodes) => {
                 // 先对旧快照算 diff，再把快照更新为本次全量
                 let diff = intel::diff_dealers(&state.dealer_snapshot, &nodes);
+                let run_date = today().to_iso();
+                // 年度累计必须在 diff 之后、diff 被 move 进 state 之前算（改版②）
+                state.dealer_year = intel::accumulate_dealer_year(&state.dealer_year, &diff, &run_date);
                 state.dealer_snapshot = nodes;
-                state.last_dealer_run_date = Some(today().to_iso());
+                state.last_dealer_run_date = Some(run_date);
                 state.dealer_last_diff = Some(diff);
                 state.save(&data_dir);
                 let _ = app.emit("dealer-updated", serde_json::json!({ "manual": manual, "ok": true }));
@@ -1854,6 +1857,16 @@ fn dealer_get(paths: State<Mutex<AppPaths>>) -> Result<serde_json::Value, String
         // 本周新增/消失按地市分组（与树同一套归属口径）
         "added_by_city": diff_by_city(state.dealer_last_diff.as_ref().map(|d| &d.added)),
         "removed_by_city": diff_by_city(state.dealer_last_diff.as_ref().map(|d| &d.removed)),
+        // 年度累计增减（改版②）：year/added/removed/net/since/as_of 一并给出，
+        // 界面据此显示「2026 年累计 +N/−M 家（自 X 起算）」
+        "year_stat": {
+            "year": state.dealer_year.year,
+            "added": state.dealer_year.added,
+            "removed": state.dealer_year.removed,
+            "net": state.dealer_year.net(),
+            "since": state.dealer_year.since,
+            "as_of": state.dealer_year.as_of,
+        },
     }))
 }
 

@@ -49,6 +49,16 @@ const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+/** 网点标签中文名（2026-12-01 FR-1②）：与 wb_core::intel::DEALER_TAGS 逐一对应
+ *  （client / own_warehouse / auth_warehouse / train_warehouse 四个抓取标签），
+ *  未在这张表里的标签按原值直出，不吞掉。 */
+const DEALER_TAG_ZH = {
+  client: "授权经销",
+  own_warehouse: "直营服务",
+  auth_warehouse: "授权服务",
+  train_warehouse: "培训网点",
+};
+
 const BOARD_ZH = { policy: "政策项目", gov: "政府关系", industry: "行业资源", media: "媒体品牌", event: "活动管理", customer: "客户线索" };
 const CODE_OF = Object.fromEntries(Object.entries(BOARD_ZH).map(([k, v]) => [v, k]));
 const BOARD_CLASS = { "政策项目": "b1", "政府关系": "b2", "行业资源": "b3", "媒体品牌": "b4", "活动管理": "b5", "客户线索": "b6" };
@@ -463,47 +473,115 @@ function viewDealer() {
     return `<div class="panel"><div class="empty">网点数据加载失败。<br><button class="btn" id="dealer-refresh">${ICO("refresh")}重试</button></div></div>`;
   }
   const diff = d.last_diff;
+  const ys = d.year_stat || null;
   const byCityList = (rows, label) => (rows || []).map((g) => `
       <div class="mini"><b>${esc(g.city)}（${(g.nodes || []).length} 家）：</b>
         <ul class="tree-dealers">${(g.nodes || []).map((n) => `<li>${esc(n.name)}${n.area ? "（" + esc(n.area) + "）" : ""}</li>`).join("")}</ul></div>`).join("");
+
+  /* 年度累计（2026-12-01 改版②，口径四条见 wb_core::intel::accumulate_dealer_year）。
+     首周基线期不显示「+0/−0」，那是看着像数据、实际没有数据的假值。 */
+  let yearBlock;
+  if (!ys || !ys.as_of) {
+    yearBlock = `<div class="dl-year dl-year--pending">
+      <span class="dl-year-main">年度累计</span>
+      <span class="dl-year-sub">${diff && diff.baseline_week ? "首周基线已建立，下周起开始累计（基线周不计增减）" : "尚未产生可比对的两周数据，年度累计从首次有效比对起算"}</span>
+    </div>`;
+  } else {
+    const net = ys.net | 0;
+    const netTxt = net > 0 ? "+" + net : String(net);
+    yearBlock = `<div class="dl-year">
+      <span class="dl-year-main">${ys.year} 年累计</span>
+      <span class="dl-year-num dl-year-add">+${ys.added}</span>
+      <span class="dl-year-sep">增</span>
+      <span class="dl-year-num dl-year-sub-num">−${ys.removed}</span>
+      <span class="dl-year-sep">减</span>
+      <span class="dl-year-net">净增 <b class="mono">${netTxt}</b> 家</span>
+      <span class="dl-year-since">自 ${esc(ys.since || ys.as_of)} 起算</span>
+    </div>
+    <div class="dl-year-note">口径：每周增减累加 · 首周基线不计 · 跨年（${ys.year} 年）重置 · 升级前的历史周未落库，无法追溯——本数从升级后首次比对起算。</div>`;
+  }
+
+  /* 本周比对（保留既有语义；首周基线 / 尚未比对两种情况都在） */
   let diffHtml = "";
   if (!diff) {
     diffHtml = '<div class="empty">尚未执行周比对（每周自动一次，也可手动刷新建首周基线）。</div>';
   } else if (diff.baseline_week) {
     diffHtml = `<div class="empty">首周基线已建立：共 ${diff.total} 家网点。下周起开始增减比对。</div>`;
   } else {
-    diffHtml = `<div>本周比对：新增 ${(diff.added || []).length} 家 / 消失 ${(diff.removed || []).length} 家 · 当前共 ${diff.total} 家</div>
+    diffHtml = `<div>本周比对：新增 <b class="mono dl-delta-add">+${(diff.added || []).length}</b> 家 / 消失 <b class="mono dl-delta-del">−${(diff.removed || []).length}</b> 家 · 当前共 <b class="mono">${diff.total}</b> 家</div>
       ${byCityList(d.added_by_city, "新增")}
       ${byCityList(d.removed_by_city, "消失")}`;
   }
-  /* 2026-11-28 用户拍板方案C（全省分布）：每块「田」宽度=该市网点占比，
-     点地市下钻区县构成，一屏看全省格局（三级树观感被用户否决）。 */
+
+  /* 2026-12-01 用户 01:33 拍板改版：
+     ① 地市块**等宽等高**（原「块宽=占比」被用户判为排版怪），数量只走徽标，不用宽度/高度编码；
+     ② 点开地市 → 区县构成 + **具体网点公司名/地址/电话/官网链接**（下钻到第三层）；
+     ⑤ 网点条目带官网直链。
+     直链实测结论（2026-12-01，浏览器 + API 双向验证）：
+       - `dealer-address-view` 是 SPA，**不读 URL 参数**（带 ?province=安徽&city=淮南&keyword=X
+         打开后省份仍回落「北京」、搜索框为空）；
+       - 后端 API `dealer-address` 的 keyword 参数**确实按公司名精确过滤**（返回该 1 家），
+         但那是 XHR 接口、不是可分享的页面地址。
+       ⇒ 因此**不拼 `?keyword=公司名`**：那会让链接看起来「已定位到这家店」，点开却是一张
+         默认省份的列表页——比明说「到不了」更坏。统一落到官网「查找网点」列表页，
+         并在网点条目 title 与页面底部**显性标注**需手动选省市/搜公司名。 */
+  const EXT_URL = "https://www.xa.com/service/dealer-address-view";
   const tree = d.tree || [];
   const total = (d.snapshot || []).length;
-  const grand = tree.reduce((acc, c) => acc + c.total, 0) || 1;
-  const maxTotal = Math.max(...tree.map((c) => c.total), 1);
   const cityBlocks = tree.map((c) => {
-    const w = Math.max(6, Math.round((c.total / grand) * 100));
-    const h = Math.max(10, Math.round((c.total / maxTotal) * 100));
-    const districts = (c.districts || []).map((dist) =>
-      `<li><span class="dl-bar" style="width:${Math.max(6, Math.round(((dist.count || 0) / (c.total || 1)) * 100))}%"></span>
-        <span class="dl-name">${esc(dist.district)}</span><span class="dl-count mono">${dist.count}</span></li>`).join("");
-    return `<details class="dl-city" style="flex-basis:${w}%">
+    /* 网点明细：tree.districts[].dealers 只有公司名（lib.rs dealer_tree 只推 name），
+       地址/电话/guid 从 snapshot 按公司名反查——同一地市同名公司极少见，反查命中才补。 */
+    const nodeByName = new Map();
+    for (const n of (d.snapshot || [])) {
+      if (!nodeByName.has(n.company_name)) nodeByName.set(n.company_name, n);
+    }
+    const districts = (c.districts || []).map((dist) => {
+      const rows = (dist.dealers || []).map((name) => {
+        const n = nodeByName.get(name);
+        /* area 有两种分隔符（2026-12-01 实测 190 家全量）：
+           client(63) / auth_warehouse(67) 用「安徽省/淮南市/凤台县」，
+           own_warehouse(1) / train_warehouse(59) 用空格「安徽省 宿州市 埇桥区」。
+           只按 "/" 切会让后两类共 60 家的 **地市 p[1]** 取空；
+           区县取 p[-1]，两种切法都是 190/190 全齐，不受影响。 */
+        const areaParts = n && n.area ? n.area.split(/[\/\s]+/).filter(Boolean) : [];
+        const area = areaParts.length ? areaParts[areaParts.length - 1] : "";
+        const cityPart = areaParts.length > 1 ? areaParts[1] : "";
+        const phone = n && n.phone ? n.phone : "";
+        const addr = n && n.address ? n.address : "";
+        const tags = (n && n.tags) || [];
+        const tagTxt = tags.map((t) => DEALER_TAG_ZH[t] || t).join("/");
+        return `<li class="dl-dealer">
+          <span class="dl-dealer-name">${esc(name)}</span>
+          ${tagTxt ? `<span class="dl-tag">${esc(tagTxt)}</span>` : ""}
+          ${area || addr ? `<span class="dl-dealer-meta">${esc([area, addr].filter(Boolean).join(" · "))}</span>` : ""}
+          ${phone ? `<span class="dl-phone mono">${esc(phone)}</span>` : ""}
+          <a class="dl-ext" href="${EXT_URL}" target="_blank" rel="noopener noreferrer"
+             title="打开极飞官网「查找网点」页——该站无单店详情页，且页面不认 URL 参数（guid/省市/关键词均被忽略），需在页内手动选安徽${cityPart ? "/" + esc(cityPart) : ""}${area ? "/" + esc(area) : ""}再搜索公司名">官网</a>
+        </li>`;
+      }).join("");
+      return `<li class="dl-district-row"><span class="dl-name">${esc(dist.district)}</span>
+        <span class="dl-count mono">${dist.count}</span>
+        <ul class="dl-dealer-list">${rows}</ul></li>`;
+    }).join("");
+    return `<details class="dl-city">
       <summary><span class="dl-city-name">${esc(c.city)}</span><span class="dl-badge mono">${c.total}</span></summary>
       <ul class="dl-districts">${districts}</ul>
     </details>`;
   }).join("");
   const treeHtml = tree.length
-    ? `<div class="dl-province"><div class="dl-city-row">${cityBlocks}</div></div>`
+    ? `<div class="dl-province"><div class="dl-city-row">${cityBlocks}</div></div>
+       <div class="dl-ext-note"><b>官网直链说明：</b>每条「官网」都指向极飞「查找网点」列表页（共 ${total} 家网点同一入口）——该站 2026-12-01 实测<b>没有单店详情页</b>，且页面是 SPA、<b>不读 URL 参数</b>（guid / 省市 / 关键词带上也一律回落到默认省份）。故此处不做「看起来已定位、点开却不对」的拼接链接；点开后请在页内手动选「安徽省 → 对应地市」，再按公司名搜索。</div>`
     : '<div class="empty">暂无网点数据</div>';
   return `
   <div class="panel">
-    <div><b>渠道网点（极飞·安徽）</b> · 上次比对：${esc(d.last_run_date || "从未")}
+    <div class="dl-head"><b>渠道网点（极飞·安徽）</b>
+      <span class="dl-head-meta">上次比对：${esc(d.last_run_date || "从未")}</span>
       <button class="btn" id="dealer-refresh">${ICO("refresh")}立即刷新</button></div>
+    ${yearBlock}
     ${diffHtml}
   </div>
   <div class="panel">
-    <div><b>全省分布</b>（安徽省 · ${total} 家，块宽=地市占比，点开看区县构成）</div>
+    <div><b>全省分布</b><span class="dl-head-meta">安徽省 · ${total} 家 · 16 地市等宽平铺，点地市看区县与具体网点</span></div>
     ${treeHtml}
   </div>`;
 }

@@ -1339,6 +1339,10 @@ pub struct IntelState {
     /// 最近一次周比对结果（界面展示用）
     #[serde(default)]
     pub dealer_last_diff: Option<DealerDiff>,
+    /// 年度累计增减（2026-12-01 改版②）。serde(default)：老 intel_state.json 无此字段
+    /// 时按 0 值加载，首轮比对后自然建立——「自升级起算」正是靠这条平滑升级路径成立。
+    #[serde(default)]
+    pub dealer_year: DealerYearStat,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1731,6 +1735,73 @@ pub fn diff_dealers(prev: &[DealerNode], next: &[DealerNode]) -> DealerDiff {
         .cloned()
         .collect();
     DealerDiff { added, removed, baseline_week: false, total }
+}
+
+/// 年度累计增减（2026-12-01 FR-1 改版②，用户原话「增加显示年度一共增减了多少家」）
+///
+/// 口径四条（写死在 `accumulate_dealer_year` 里，逐条有测试）：
+/// 1. **每周增减累加** —— 每次周比对把 added/removed 加到年度计数上；
+/// 2. **首周基线不计** —— `baseline_week` 的 diff 只建快照，不累加（否则首周会把
+///    全部存量误报成「新增」）；
+/// 3. **跨年重置** —— 比对日期进入新年度时计数与起点一起清零重算；
+/// 4. **历史不回补，自升级起算** —— 本字段由本版本引入，升级前的周比对没有落库，
+///    无法追溯，`since` 明示起点，界面据此说明「从 X 起算」。
+///
+/// 注意：这里只做**计数**累加，不保存历史明细。历史明细若需要另存，属另一单。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct DealerYearStat {
+    /// 统计所属年度（跨年重置的判据）
+    pub year: i32,
+    /// 本年度累计新增家数
+    pub added: u32,
+    /// 本年度累计消失家数
+    pub removed: u32,
+    /// 本年度统计起点（**首个真正可比周的比对日期**，YYYY-MM-DD）。
+    /// 基线周（`baseline_week`）只建快照、不占用此字段，故首个可比周之前恒为 `None`；
+    /// 跨年重置时一并归零。
+    pub since: Option<String>,
+    /// 最近一次计入的比对日期（YYYY-MM-DD）
+    pub as_of: Option<String>,
+}
+
+impl DealerYearStat {
+    /// 年度净增（新增 − 消失），界面直接显示这个数
+    pub fn net(&self) -> i64 {
+        self.added as i64 - self.removed as i64
+    }
+}
+
+/// 把一次周比对累加进年度统计。`run_date` 为本次比对日期（YYYY-MM-DD）。
+///
+/// 解析不出日期时（理论上不该发生，调用方统一传 `today().to_iso()`）按「沿用原年度、
+/// 只累加、不动 since」处理：宁可少一次跨年判断，也不要把年度计数直接清零。
+pub fn accumulate_dealer_year(prev: &DealerYearStat, diff: &DealerDiff, run_date: &str) -> DealerYearStat {
+    let y = run_date.split('-').next().and_then(|s| s.parse::<i32>().ok());
+    let Some(y) = y else {
+        let mut st = prev.clone();
+        if !diff.baseline_week {
+            st.added = st.added.saturating_add(diff.added.len() as u32);
+            st.removed = st.removed.saturating_add(diff.removed.len() as u32);
+        }
+        return st;
+    };
+    // 跨年（或首次记录）：计数与起点一起重置，再按同一套规则累加本次
+    let mut st = if prev.year != y || y == 0 {
+        DealerYearStat { year: y, added: 0, removed: 0, since: None, as_of: None }
+    } else {
+        prev.clone()
+    };
+    // 口径②：基线周只建快照，不累加，也不占用 since（since 留给第一个真正可比周）
+    if diff.baseline_week {
+        return st;
+    }
+    st.added = st.added.saturating_add(diff.added.len() as u32);
+    st.removed = st.removed.saturating_add(diff.removed.len() as u32);
+    if st.since.is_none() {
+        st.since = Some(run_date.to_string());
+    }
+    st.as_of = Some(run_date.to_string());
+    st
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -2349,5 +2420,68 @@ mod tests {
         // 原有网点消失
         let d2 = diff_dealers(&prev, &[]);
         assert_eq!(d2.removed.len(), 1);
+    }
+
+    // ── 年度累计（2026-12-01 FR-1 改版②）：口径四条写死 ──────────────────
+    // 1) 每周增减累加；2) 首周基线不计；3) 跨年重置；4) 历史不回补，自升级起算。
+    #[test]
+    fn dealer_year_stat_skips_baseline_week() {
+        // 口径②「首周基线不计」：基线周只建快照，added/removed 恒为 0，
+        // 即使 diff 结构里被人塞了数据也不计入——判据看 baseline_week 而不是看长度。
+        let prev = DealerYearStat::default();
+        let diff = DealerDiff {
+            added: vec![DealerNode { guid: "X".into(), company_name: "甲".into(), area: "安徽省/合肥市".into(),
+                address: "a".into(), phone: "p".into(), tags: vec!["client".into()] }],
+            removed: vec![],
+            baseline_week: true,
+            total: 190,
+        };
+        let st = accumulate_dealer_year(&prev, &diff, "2026-11-03");
+        assert_eq!(st.added, 0, "基线周不得把 diff 里的 added 计入年度累计");
+        assert_eq!(st.removed, 0, "基线周不得把 removed 计入年度累计");
+        assert_eq!(st.year, 2026, "基线周仍要记录年度，供后续跨年判断");
+        // 口径②：基线周只建快照，**不占用 since/as_of**（起点留给第一个真正可比周）。
+        // 若基线周就写 since，前端会按「已有起点」渲染出「净增 +0」的假数；
+        // 保持 None，前端以 as_of 判空显示「首周基线已建立」。
+        assert_eq!(st.since, None::<String>, "基线周不占用 since，起点留给首个真正可比周");
+        assert_eq!(st.as_of, None::<String>, "基线周不占用 as_of，避免判空渲染失效");
+    }
+
+    #[test]
+    fn dealer_year_stat_accumulates_within_year() {
+        // 口径①「每周增减累加」
+        let prev = DealerYearStat { year: 2026, added: 4, removed: 1, since: Some("2026-11-03".into()), as_of: Some("2026-11-10".into()) };
+        let diff = DealerDiff {
+            added: vec![DealerNode { guid: "A".into(), company_name: "乙".into(), area: "安徽省/淮南市".into(),
+                address: "b".into(), phone: "q".into(), tags: vec!["client".into()] }],
+            removed: vec![],
+            baseline_week: false,
+            total: 191,
+        };
+        let st = accumulate_dealer_year(&prev, &diff, "2026-11-17");
+        assert_eq!(st.added, 5, "同年度应累加：4 + 1");
+        assert_eq!(st.removed, 1, "同年度 removed 不变");
+        assert_eq!(st.since.as_deref(), Some("2026-11-03"), "起点不得被后续周刷掉");
+        assert_eq!(st.as_of.as_deref(), Some("2026-11-17"), "as_of 跟随最近一次比对");
+    }
+
+    #[test]
+    fn dealer_year_stat_resets_across_year_boundary() {
+        // 口径③「跨年重置」：2026 累计 12 增 3 减，2027 首次比对只算本周
+        let prev = DealerYearStat { year: 2026, added: 12, removed: 3, since: Some("2026-03-02".into()), as_of: Some("2026-12-28".into()) };
+        let diff = DealerDiff {
+            added: vec![
+                DealerNode { guid: "G1".into(), company_name: "丙".into(), area: "安徽省/宿州市".into(), address: "c".into(), phone: "r".into(), tags: vec!["client".into()] },
+                DealerNode { guid: "G2".into(), company_name: "丁".into(), area: "安徽省/宿州市".into(), address: "d".into(), phone: "s".into(), tags: vec!["client".into()] },
+            ],
+            removed: vec![DealerNode { guid: "G3".into(), company_name: "戊".into(), area: "安徽省/铜陵市".into(), address: "e".into(), phone: "t".into(), tags: vec!["client".into()] }],
+            baseline_week: false,
+            total: 192,
+        };
+        let st = accumulate_dealer_year(&prev, &diff, "2027-01-04");
+        assert_eq!(st.year, 2027, "跨年后年度字段切到新年");
+        assert_eq!(st.added, 2, "跨年重置：只计新年首周的 2 家，不得带 2026 的 12");
+        assert_eq!(st.removed, 1, "跨年重置：只计新年首周的 1 家，不得带 2026 的 3");
+        assert_eq!(st.since.as_deref(), Some("2027-01-04"), "跨年后起点重置为新年首次比对");
     }
 }
