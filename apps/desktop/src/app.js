@@ -75,7 +75,7 @@ async function reload() {
     state.kpis = await invoke("kpi_overview", { year: YEAR });
     state.units = await invoke("units", { year: YEAR });
     await loadMembers();
-    if (state.view === "intel") { await loadIntelByMode(); await loadLeads(); }
+    if (state.view === "intel") await loadIntelByMode();
     else if (state.view === "settings") await loadIntel(); // v3.3.1 设置页新增「情报采集」节
     if (state.view === "dealer" || state.view === "monitor") await loadDealer(); // v3.4.0 · W6
     render();
@@ -227,10 +227,8 @@ async function loadIntelByMode() {
   }
 }
 
-// 改判一（AC-3）：线索清单——与情报同视图按需加载；读失败只影响线索面板，不影响情报渲染
-async function loadLeads() {
-  try { state.leads = await invoke("intel_leads_get"); } catch (_) { state.leads = null; }
-}
+// 改判一（AC-3）的线索清单已随 v3.5.2 退役：线索区并入项目进程视图（intel-projects.js
+//   的线索折叠区），本文件不再保留线索读取、渲染与动作绑定（旧面板零残留）。
 function relBadge(r) {
   if (r === "core") return '<span class="lamp lamp--green">相关</span>';
   if (r === "suspect") return '<span class="lamp lamp--amber">疑似不相关</span>';
@@ -254,12 +252,15 @@ function tierZh(t) {
 }
 function viewIntel() {
   // v3.3.1 · 公告清单页删除：情报舱只保留「项目进程」（方案 A 主从双栏）。
-  //   采集统计/源站状态/补贴导出迁入设置页；线索转待办保留，挂在项目视图下方。
+  //   采集统计/源站状态/补贴导出迁入设置页。
+  //   v3.5.2 · 旧「线索转待办」面板（原是本视图下方拼接的独立面板）退役：线索区（线索卡 +
+  //   确认/忽略/转待办 + 四态计数）已并入 intel-projects.js 的折叠区，
+  //   挂在项目进程下方；本视图只返回项目进程本体，不再拼接第二个面板。
   //   改判入口不丢：项目进程底部工具条已有「标记相关/无关」（data-ip-mark）。
   const base = window.__IP
     ? window.__IP.view()
     : `<div class="panel"><div class="empty">项目进程视图未加载（intel-projects.js 缺失）。</div></div>`;
-  return base + viewLeads();
+  return base;
 }
 
 /** v3.4.0 · W3 任务版块调度（与 viewIntel 同构）：本体在 project-views.js（window.__PV），
@@ -360,41 +361,8 @@ function viewSubsidyExport() {
     <div class="mini" id="sub-status">筛选格式：「字段=值」精确匹配、「字段:值」包含匹配，多条用「；」分隔；留空导出全量。字段须与 CSV 表头一致。</div>`;
 }
 
-// 改判一（AC-3）：线索转待办面板——发现 → 确认 → 转待办 闭环的应用内入口。
-function viewLeads() {
-  if (state.leads == null) { // == 同时覆盖未加载(undefined)
-    return `<div class="panel"><div><b>线索转待办</b></div>
-      <div class="empty">线索数据读取失败（数据库异常）。<button class="btn" id="leads-retry">重试</button></div></div>`;
-  }
-  const leads = state.leads.leads || [];
-  const stateZh = { discovered: "待确认", confirmed: "已确认", rejected: "已忽略", todoed: "已转待办" };
-  const counts = { discovered: 0, confirmed: 0, rejected: 0, todoed: 0 };
-  leads.forEach((l) => { if (counts[l.state] != null) counts[l.state]++; });
-  const cards = leads.map((l) => {
-    const acts = l.state === "discovered"
-      ? `<button class="btn btn--sm" data-lead-key="${esc(l.dedup_key)}" data-lead-act="confirm">✓ 确认</button>
-         <button class="btn btn--sm" data-lead-key="${esc(l.dedup_key)}" data-lead-act="reject">✗ 忽略</button>`
-      : l.state === "confirmed"
-        ? `<button class="btn btn--sm" data-lead-key="${esc(l.dedup_key)}" data-lead-act="todo">→ 转待办</button>
-           <button class="btn btn--sm" data-lead-key="${esc(l.dedup_key)}" data-lead-act="reject">✗ 忽略</button>`
-        : `<span class="mini">${stateZh[l.state] || l.state}</span>`;
-    return `<div class="card card--intel${l.state === "discovered" ? " card--selected" : ""}">
-      <div class="body">
-        <div class="card-title">${esc(l.title)}</div>
-        <div class="mini">${esc(l.org || "单位缺失")} · ${esc(l.area || "地区缺失")} · ${esc(l.date || "日期缺失")}${l.amount ? " · " + esc(l.amount) : ""}</div>
-        <div class="mini">判重层：${esc(l.dedup_layer)}${l.needs_primary_confirm ? " · 辅源线索（须主源确认后才可派发）" : ""} · <a href="${esc(l.url)}" target="_blank">原文链接</a></div>
-        <div class="intel-actions"><span class="mini">${stateZh[l.state] || l.state}</span> ${acts}</div>
-      </div>
-    </div>`;
-  }).join("");
-  return `
-  <div class="panel">
-    <div><b>线索转待办</b>（待确认 ${counts.discovered} · 已确认 ${counts.confirmed} · 已转待办 ${counts.todoed} · 已忽略 ${counts.rejected}）
-      <button class="btn" id="leads-reload">${ICO("refresh")}刷新</button></div>
-    ${cards || '<div class="empty">暂无线索——采集运行后按三层去重自动产生。</div>'}
-  </div>`;
-}
-
+// v3.5.2 · 旧「线索转待办」独立面板已退役：线索区并入项目进程视图
+//   （intel-projects.js 的线索折叠区：列表 / 确认·忽略·转待办 / 四态计数），本文件不再有该面板。
 
 // ── 视图：渠道网点（FR-1，v2.2）──
 async function loadDealer() {
@@ -1022,8 +990,25 @@ function render(mode) {
  *  形态切换都回到这里，不自己再造一套 render，避免两套动画与状态不同步）。 */
 window.__ipRenderIntel = (mode) => render(mode || "reflow");
 
-/** 跳转到指定视图（通知主操作 / 托盘菜单共用），保持 nav 高亮同步。 */
+/** v3.5.2 · 跟踪页整页重渲染钩子：待办页签里的「详情 / 返回」需要整页形态
+ *  （详情一级页带返回条、不带分段控件），只换页签正文段表达不了。
+ *  经 __PV.renderPage 调用，仍然回到这里，不另造第二套 render 与动画。 */
+window.__pvRenderProject = (mode) => render(mode || "reflow");
+if (window.__PV && window.__PV.setRender) window.__PV.setRender(window.__pvRenderProject);
+
+/** 跳转到指定视图（通知主操作 / 托盘菜单共用），保持 nav 高亮同步。
+ *  v3.5.2：导航「待办」项删除后，待办并入跟踪页的「待办」页签。
+ *  任何仍指向 todo 的深链（通知主操作 / 历史消息）一律落到跟踪页并激活该页签，
+ *  不留在没有入口的独立版块里（保留 VIEWS.todo 只为「只清入口不清数据」）。 */
 function gotoView(view) {
+  if (view === "todo") {
+    state.view = "project";
+    if (window.__PV && window.__PV.openTodoTab) window.__PV.openTodoTab();
+    document.querySelectorAll("#nav button").forEach((b) =>
+      b.setAttribute("aria-current", String(b.dataset.view === "project")));
+    render();
+    return;
+  }
   state.view = view;
   document.querySelectorAll("#nav button").forEach((b) =>
     b.setAttribute("aria-current", String(b.dataset.view === view)));
@@ -1127,26 +1112,6 @@ function bindSubsidyExportControls() {
   });
 }
 
-/** v3.3.1 · 线索转待办入口：公告清单页删除后保留，挂在项目进程视图下方。 */
-function bindLeadActions() {
-  document.querySelectorAll("[data-lead-act]").forEach((b) => {
-    b.addEventListener("click", async () => {
-      b.disabled = true;
-      try {
-        const r = await invoke("intel_lead_act", { action: b.dataset.leadAct, key: b.dataset.leadKey });
-        if (r?.todo) alert(`已生成待办：${r.todo.title}\n截止 ${r.todo.due_date} · 负责人 ${r.todo.owner}\n下一步：${r.todo.next_action}`);
-        await loadLeads();
-        render("reflow");
-      } catch (err) {
-        alert("操作失败：" + err);
-        b.disabled = false;
-      }
-    });
-  });
-  $("#leads-retry")?.addEventListener("click", async () => { await loadLeads(); render("reflow"); });
-  $("#leads-reload")?.addEventListener("click", async () => { await loadLeads(); render("reflow"); });
-}
-
 function bindView() {
   if (state.view === "add") {
     $("#add-go")?.addEventListener("click", async () => {
@@ -1193,10 +1158,9 @@ function bindView() {
   }
 
   if (state.view === "intel") {
-    // v3.3.1 · 公告清单页删除：本分支只留项目进程视图绑定 + 线索转待办；
+    // v3.3.1 · 公告清单页删除：本分支只留项目进程视图绑定（线索区已在 __IP.bind 内绑定）；
     //   采集/源站状态/补贴导出控件已迁设置页（bindIntelCollectControls 等）。
     if (window.__IP) window.__IP.bind();
-    bindLeadActions();
     return;
   }
 
@@ -1696,7 +1660,7 @@ $("#nav").addEventListener("click", async (e) => {
   document.querySelectorAll("#nav button").forEach((b) =>
     b.setAttribute("aria-current", String(b === btn)));
   // FR-2/FR-1：进入情报/监控视图时按需拉取（离线失败只影响本视图）
-  if (state.view === "intel") { await loadIntelByMode(); await loadLeads(); }
+  if (state.view === "intel") await loadIntelByMode();
   if (state.view === "dealer" || state.view === "monitor") await loadDealer(); // v3.4.0 · W6
   render();
 });

@@ -1,0 +1,34 @@
+{
+ "source": "截图 1（2026-12-01 用户提供，旧面板形态）",
+ "note": "同标题同日期两条并存：一条地区缺失(L3)、一条 341301(L1)。数据层真重复，本单不修去重，界面层不得隐藏。",
+ "leads": [
+  {
+   "dedup_key": "fp:宿州小麦:2026-11-28",
+   "dedup_layer": "L3",
+   "origin": "primary",
+   "title": "宿州市小麦病虫害统防统治服务采购项目中标公告",
+   "org": "",
+   "area": "",
+   "date": "2026-11-28",
+   "url": "https://example.invalid/sz-a",
+   "amount": null,
+   "state": "discovered",
+   "needs_primary_confirm": false,
+   "first_seen": "2026-11-28"
+  },
+  {
+   "dedup_key": "code:341301:sz-b",
+   "dedup_layer": "L1",
+   "origin": "primary",
+   "title": "宿州市小麦病虫害统防统治服务采购项目中标公告",
+   "org": "宿州市农业农村局",
+   "area": "341301",
+   "date": "2026-11-28",
+   "url": "https://example.invalid/sz-b",
+   "amount": null,
+   "state": "discovered",
+   "needs_primary_confirm": false,
+   "first_seen": "2026-11-28"
+  }
+ ]
+}

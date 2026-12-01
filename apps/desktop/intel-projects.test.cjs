@@ -162,14 +162,14 @@ test("规格 §3 实测对比度：视图令牌全部达标（正文 4.5 / 图�
   assert.deepStrictEqual(fails, [], `对比度跌破门槛：\n${fails.join("\n")}`);
 });
 
-test("v3.3.1 口径：公告清单页删除，源站状态/补贴导出迁入设置，线索转待办保留", () => {
+test("v3.5.2 口径：旧「线索转待办」面板退役，线索区并入项目进程视图（零残留）", () => {
   // 公告清单切换入口必须整体移除（app.js 与 intel-projects.js 两处）
   assert.ok(!app.includes("intelMode"), "app.js 的 state.intelMode 应随公告清单一起删除");
   assert.ok(!app.includes("switcherOnly"), "app.js 不应再引用切换条");
   assert.ok(!app.includes("data-ip-mode="), "app.js 不应再有形态切换按钮");
   assert.ok(!mod.includes('data-ip-mode="list"'), "项目进程视图不应再有「公告清单」切换入口");
   assert.ok(!app.includes("data-verdict-key"), "公告卡片人工改判按钮应随清单页删除（项目视图工具条另有 data-ip-mark 入口）");
-  // 源站状态与补贴导出必须迁入设置页，线索转待办保留在项目视图下方。
+  // 源站状态与补贴导出必须迁入设置页。
   // v3.4.0：设置页改两列卡片布局，节标题从 `<b>` 换成 `.set-card__head` 结构，
   // 所以判据改成「节标题文本 + 节卡片 data-set 标记」——不钉具体标签形式，
   // 钉的是「这一节在不在、是不是这一节」。改标签不改归属，钉标签会假红。
@@ -177,7 +177,22 @@ test("v3.3.1 口径：公告清单页删除，源站状态/补贴导出迁入设
     "设置页必须有 ② 招标采集节（源站状态）");
   assert.match(app, /data-set="subsidy"[\s\S]{0,200}补贴明细导出/,
     "补贴明细导出必须保留（③ 节，位于设置页）");
-  assert.ok(app.includes("<b>线索转待办</b>"), "线索转待办必须保留（现挂项目进程视图下方）");
+  // ── v3.5.2 零残留（验收 a）：三处旧面板符号在 app.js 里必须一个都不剩 ──
+  //   ① viewLeads() 函数  ② viewIntel() 的 `+ viewLeads()` 拼接  ③ bindLeadActions() 及其调用
+  assert.ok(!app.includes("viewLeads"), "旧面板 viewLeads() 必须删除（零残留）");
+  assert.ok(!app.includes("bindLeadActions"), "旧面板 bindLeadActions() 及其调用必须删除（零残留）");
+  assert.ok(!app.includes("leads-reload") && !app.includes("leads-retry"),
+    "旧面板的刷新/重试按钮 id 不得残留");
+  assert.ok(!/viewIntel\(\)[\s\S]{0,600}?\+ viewLeads\(\)/.test(app), "viewIntel() 不得再拼接第二个面板");
+  //   线索读取也必须离开 app.js（改由 __IP.load() 内取）
+  assert.ok(!app.includes("intel_leads_get"), "app.js 不得再自己拉线索池");
+  // ── 承接处必须真的在新版视图里（能力不丢）──
+  assert.ok(mod.includes("<b>线索转待办</b>"), "线索区必须存在（并入项目进程视图下方）");
+  for (const s of ["data-ip-lead-act=\"confirm\"", "data-ip-lead-act=\"reject\"", "data-ip-lead-act=\"todo\""]) {
+    assert.ok(mod.includes(s), `线索区缺动作入口：${s}（确认/忽略/转待办三动作必须都在）`);
+  }
+  assert.match(mod, /待确认 \$\{c\.discovered\} · 已确认 \$\{c\.confirmed\} · 已转待办 \$\{c\.todoed\} · 已忽略 \$\{c\.rejected\}/,
+    "线索区必须带四态计数（待确认/已确认/已转待办/已忽略）");
   assert.match(app, /function viewIntelSites\(\)/, "源站状态表渲染函数必须存在");
   // v3.3.1 弹窗修复回归钉：openModal 必须挂 .ip-scope 容器（挂 body 会脱离
   // --ip-* 变量作用域 → 弹窗全透明，实测主按钮文字仅 1.36:1）
@@ -270,12 +285,14 @@ test("只做加法：不新增一级入口、不动既有导航与设置层", ()
   // W7 把「成员」入口迁入设置页（§4.3 账号管理），W6 把「网点」升级为「监控」
   // 页签容器（§3.4）。本守卫防的是顺序漂移与退役入口复活，而不是拒绝规格内的演进：
   // W1/W3（12 项）→ W5（+todo，13 项）→ W8（-7 退役项，6 项）→ W6（dealer→monitor）
-  // → v3.4.0 用户标注处理（2026-11-28）：「添加」入口删除，5 项定稿。
-  assert.deepStrictEqual(viewNames, ["project", "todo", "intel", "monitor", "settings"],
-    "一级入口必须是 W8 退役 + W6 网点→监控 + 添加入口删除后的 5 项（project 第一、todo 第二，§2.1），退役入口不得复活");
+  // → v3.4.0 用户标注处理（2026-11-28）：「添加」入口删除，5 项
+  // → v3.5.2（2026-12-01 用户决策卡拍板）：待办并入跟踪页页签，「待办」导航项删除，4 项定稿。
+  assert.deepStrictEqual(viewNames, ["project", "intel", "monitor", "settings"],
+    "一级入口必须是 12-01 拍板合并待办后的 4 项（project 第一，§2.1 v3.5.2 口径），退役入口不得复活");
   // 迁入/升级必须是「移动」而不是「两处并存」——旧入口不得残留
   assert.ok(!viewNames.includes("members"), "「成员」入口必须已迁入设置页，不得在导航里残留");
   assert.ok(!viewNames.includes("dealer"), "「网点」已升级为「监控」，不得以旧名残留在导航");
+  assert.ok(!viewNames.includes("todo"), "「待办」入口已并入跟踪页页签，不得在导航里残留");
   // 新模块必须在 app.js 之前引入（app.js 里 viewIntel 会读 window.__IP）
   const iMod = html.indexOf('<script src="intel-projects.js">');
   const iApp = html.indexOf('<script src="app.js">');
@@ -285,7 +302,7 @@ test("只做加法：不新增一级入口、不动既有导航与设置层", ()
 test("不编造后端接口：只用已存在的 tauri 命令名", () => {
   const CMD = [...mod.matchAll(/invoke\("([a-z_]+)"/g)].map((m) => m[1]);
   const ALLOWED = [
-    "intel_projects_get", "intel_project_get", "intel_lead_act", "intel_set_verdict",
+    "intel_projects_get", "intel_project_get", "intel_leads_get", "intel_lead_act", "intel_set_verdict",
     "manual_project_create", "manual_project_list", "manual_project_links",
     "manual_project_merge", "manual_project_ignore", "manual_project_reopen", "project_create",
   ];

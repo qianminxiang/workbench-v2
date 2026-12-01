@@ -22,9 +22,10 @@ test("W8·入口下掉：七个退役入口不得出现在导航", () => {
   }
   const names = [...navBlock.matchAll(/data-view="([a-z]+)"/g)].map((m) => m[1]);
   // W6（单B）：「网点」升级为「监控」页签容器（design §3.4），退役后第 4 项为 monitor
-  // v3.4.0 用户标注处理（2026-11-28）：「添加」导航入口删除，5 项定稿
-  assert.deepEqual(names, ["project", "todo", "intel", "monitor", "settings"],
-    "退役后导航应为 5 项且顺序固定（W6 网点→监控 + 添加入口删除）");
+  // v3.4.0 用户标注处理（2026-11-28）：「添加」导航入口删除，5 项
+  // v3.5.2（2026-12-01 用户决策卡拍板）：待办并入跟踪页页签，「待办」导航项删除，4 项定稿
+  assert.deepEqual(names, ["project", "intel", "monitor", "settings"],
+    "退役后导航应为 4 项且顺序固定（W6 网点→监控 + 添加入口删除 + 待办并入跟踪页）");
 });
 
 test("W8·6 板块筛选条下掉：宿主与模块级绑定必须同删（防 null 崩）", () => {

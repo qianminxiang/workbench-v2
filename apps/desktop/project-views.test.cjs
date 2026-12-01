@@ -230,13 +230,25 @@ test("W4 动作卡六要素（§5.3）：日期 mono 宝蓝 / 摘要 ≤2 行 / 
   assert.ok(v.includes("updateDrawer(el.dataset.note)"), "整卡点击必须穿透到该记录的详情（不是项目详情）");
 });
 
-test("W4 分段控件（§3.1 实测）：全年河流默认，三视图齐全，切换只改渲染面", () => {
+test("W4 分段控件（§3.1 实测 + 12-01 拍板）：全年河流默认，四视图齐全（含「待办」页签），切换只改渲染面", () => {
   const v = read(PV);
   assert.ok(/sub: "river"/.test(v), "默认子视图必须是全年河流");
   assert.ok(v.includes('seg("river", "全年河流")'), "缺子视图「全年河流」");
   assert.ok(v.includes('seg("list", "列表")'), "缺子视图「列表」");
   assert.ok(v.includes('seg("timeline", "时间线")'), "缺子视图「时间线」");
+  assert.ok(v.includes('seg("todo", "待办")'), "缺「待办」页签（12-01 用户拍板：待办版块并入跟踪版块）");
   assert.ok(v.includes("function subBody()"), "缺子视图路由");
+  // 四个页签必须并列在同一条 seg 里（待办不能是独立按钮 / 另开的入口）
+  const segBar = v.slice(v.indexOf("function segBar"), v.indexOf("function riverView"));
+  assert.ok(
+    /seg\("river", "全年河流"\)[\s\S]{0,120}seg\("todo", "待办"\)/.test(segBar),
+    "「待办」页签必须与全年河流/列表/时间线并列在同一分段控件内",
+  );
+  // 待办页签的正文必须交给待办模块的页签入口，并落在稳定容器里
+  const sub = v.slice(v.indexOf("function subBody"), v.indexOf("const todoMissing"));
+  assert.ok(sub.includes('st.sub === "todo"'), "subBody 缺待办分支");
+  assert.ok(sub.includes("__TV.viewTab()"), "待办页签必须调 todo-views 的页签入口（不能走独立版块渲染）");
+  assert.ok(sub.includes('id="pv-todo-body"'), "待办页签正文缺稳定容器（页签内刷新只换这一段）");
 });
 
 test("W4 卷首语（§5.3 实测逐字）：叙述不是考核，无 KPI 墙元素，0 不入句", () => {

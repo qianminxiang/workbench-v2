@@ -207,12 +207,22 @@
     return head + bento() + segBar() + subBody();
   };
 
-  /** §3.1 分段控件之后的视图主体：river（河流，默认）/ list（既有列表）/ timeline。 */
+  /** §3.1 分段控件之后的视图主体：river（河流，默认）/ list（既有列表）/ timeline /
+   *  todo（v3.5.2 待办页签：本体仍是 todo-views.js 的 __TV，只换承载位置）。
+   *  页签正文包一层 `#pv-todo-body`：待办模块的刷新只换这一段，不重排整页。 */
   function subBody() {
+    if (st.sub === "todo") return `<div id="pv-todo-body">${window.__TV ? window.__TV.viewTab() : todoMissing()}</div>`;
     if (st.sub === "list") return filterBar() + `<div class="pv-list">${rows()}</div>`;
     if (st.sub === "timeline") return tlView();
     return riverView();
   }
+
+  /** 待办模块缺失时的降级（与 app.js viewProject 的缺模块口径一致，不静默空白）。 */
+  const todoMissing = () => `
+    <div class="pv-empty">
+      <h3>待办模块未加载</h3>
+      <p>todo-views.js 缺失，待办页签取不到本体；其余页签不受影响。</p>
+    </div>`;
 
   const errCard = (msg) => `
     <div class="pv-err">
@@ -347,9 +357,10 @@
 
   // ── 分段控件（§3.1 实测顺序与默认：全年河流（默认）/ 列表 / 时间线）────
   //    切换只改渲染面，不改数据、不改任务池。
+  //    v3.5.2（2026-12-01 用户拍板）：待办版块并入本页，作为第四个页签并列。
   function segBar() {
     const seg = (key, zh) => `<button class="pv-seg-btn${st.sub === key ? " is-on" : ""}" data-sub="${key}" role="tab" aria-selected="${st.sub === key}">${zh}</button>`;
-    return `<div class="pv-seg" role="tablist">${seg("river", "全年河流")}${seg("list", "列表")}${seg("timeline", "时间线")}</div>`;
+    return `<div class="pv-seg" role="tablist">${seg("river", "全年河流")}${seg("list", "列表")}${seg("timeline", "时间线")}${seg("todo", "待办")}</div>`;
   }
 
   // ── 全年总览 · 纵向时间河流（§5.3 第 14 轮口径）────────────────────────
@@ -545,8 +556,13 @@
     // 关联计数徽标可点（§3.1：点开同一抽屉）
     $all(".pv-count").forEach((b) => b.addEventListener("click", () => openDrawer(b.dataset.id)));
     // §3.1 分段控件：三视图切换只改渲染面（不改数据、不改任务池）
+    //  v3.5.2：新增「待办」页签——切换时告诉待办模块宿主换成页签（它据此只刷正文段）
     $all(".pv-seg-btn").forEach((b) => b.addEventListener("click", () => {
-      if (st.sub !== b.dataset.sub) { st.sub = b.dataset.sub; render("reflow"); }
+      if (st.sub !== b.dataset.sub) {
+        st.sub = b.dataset.sub;
+        if (st.sub === "todo" && window.__TV) window.__TV.viewTab(); // 同步宿主态（不重复渲染）
+        render("reflow");
+      }
     }));
     // §5.3 河流：错误重试只重取聚合（读取失败 ≠ 空态）；空态引导按钮
     $("#pv-rv-retry")?.addEventListener("click", () => { st.river.error = null; st.river.notes = null; loadRiver(); });
@@ -572,6 +588,21 @@
   PV.sync = function sync(view) {
     if (view !== "project") closeAllOverlays();
   };
+
+  /** v3.5.2 · 跟踪页整页重渲染钩子：待办页签里的「详情 / 返回」是整页形态
+   *  （详情一级页有返回条、无分段控件），只换页签正文段不足以表达。
+   *  由 app.js 注入 render，本模块不自己再造一套渲染与动画。 */
+  PV.setRender = function setRender(fn) { PV.__render = fn; };
+  PV.renderPage = function renderPage(mode) {
+    if (typeof PV.__render === "function") PV.__render(mode || "reflow");
+  };
+
+  /** 待办页签是否正在前台（供待办模块判断「这次渲染该不该拆浮层」）。 */
+  PV.inTodoTab = function inTodoTab() { return st.sub === "todo"; };
+
+  /** v3.5.2 · 深链落到待办页签：导航「待办」项删除后，仍指向 todo 的通知主操作
+   *  / 历史深链由 app.js gotoView 转到本页，这里只负责把页签切到「待办」。 */
+  PV.openTodoTab = function openTodoTab() { st.sub = "todo"; };
 
   /** W5 待办版块穿透（§2.3）：待办行点项目名 → 打开该项目详情抽屉。 */
   PV.openProjectById = function openProjectById(id) {

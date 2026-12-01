@@ -1192,6 +1192,39 @@ tr:hover td { background: color-mix(in srgb, var(--bg-card) 94%, var(--border-de
 .ip-toolbar-msg[data-tone="err"] { color: var(--ip-error); }
 .ip-toolbar-msg[data-tone="ok"] { color: var(--ip-success); }
 
+/* ── v3.5.2 · 线索区（旧「线索转待办」面板退役后并入本视图）────────────────────
+ *  折叠区挂在方案 A 主从双栏下方：不参与 .ip-wrap 网格、不挤主进程轴。
+ *  视觉沿用本视图既有语言——卡片 1px 描边、零投影、色 + 文字双编码。 */
+.ip-leads {
+  margin-top: 12px;
+  background: var(--ip-card);
+  border: 1px solid var(--ip-border-card);
+  border-radius: 6px;
+}
+.ip-leads-head {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  width: 100%; box-sizing: border-box;
+  font: inherit; font-size: 13px;
+  padding: 10px 14px; cursor: pointer; text-align: left;
+  background: transparent; color: var(--ip-text-primary);
+  border: 0; border-radius: 6px;
+}
+.ip-leads-head:focus-visible { outline: 2px solid var(--ip-link); outline-offset: 1px; }
+.ip-leads-counts { font-size: 12px; color: var(--ip-text-muted); }
+.ip-leads[data-ip-leads-open="true"] .ip-leads-head { border-bottom: 1px solid var(--ip-divider); border-radius: 6px 6px 0 0; }
+.ip-lead-list { padding: 10px 14px 14px; display: flex; flex-direction: column; gap: 8px; }
+.ip-lead {
+  border: 1px solid var(--ip-border-card);
+  border-radius: 6px;
+  background: var(--ip-card-muted);
+  padding: 10px 12px;
+}
+.ip-lead-head { display: flex; align-items: flex-start; gap: 8px; flex-wrap: wrap; }
+.ip-lead-title { font-size: 13px; font-weight: 600; line-height: 1.5; color: var(--ip-text-primary); min-width: 0; overflow-wrap: anywhere; flex: 1; }
+.ip-lead-meta { font-size: 12px; color: var(--ip-text-secondary); line-height: 1.6; margin-top: 4px; overflow-wrap: anywhere; }
+.ip-lead-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.ip-lead-state { font-size: 12px; color: var(--ip-text-muted); }
+
 /* ── 呈现形态切换（L2 情报顶部） ── */
 .ip-switch { display: inline-flex; border: 1px solid var(--ip-border-clickable); border-radius: 4px; overflow: hidden; }
 .ip-switch button {

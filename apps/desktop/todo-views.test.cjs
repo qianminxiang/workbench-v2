@@ -62,12 +62,19 @@ test("W5 穿透接线（§2.3）：待办行项目名 → __PV.openProjectById�
   const v = read(TV);
   assert.ok(v.includes("window.__PV.openProjectById"), "缺穿透调用");
   const a = read(APP);
-  assert.ok(/todo: viewTodo/.test(a), "VIEWS map 缺 todo");
+  assert.ok(/todo: viewTodo/.test(a), "VIEWS map 缺 todo（只清入口不清数据：深链仍要能到）");
   assert.ok(/window\.__TV\?\.sync\(state\.view\)/.test(a), "render 缺 TV.sync");
   assert.ok(/state\.view === "todo"[\s\S]*?__TV\.bind\(\)/.test(a), "bindView 缺 todo 分支");
+  // v3.5.2（2026-12-01 用户决策卡拍板）：导航「待办」项删除，待办并入跟踪页页签。
+  //   断言从「nav 有待办入口」改为「nav 无待办入口 + 跟踪页分段控件有待办页签」——
+  //   判据跟着用户拍板走，不是把旧断言删掉了事。
   const h = read(HTML);
-  assert.ok(/data-view="todo"/.test(h), "nav 缺待办入口");
+  assert.ok(!/data-view="todo"/.test(h), "导航「待办」入口必须删除（已并入跟踪页）");
   assert.ok(/<script src="todo-views\.js">/.test(h), "缺 script 引入");
+  const pv = read("src/project-views.js");
+  assert.ok(pv.includes('seg("todo", "待办")'), "跟踪页分段控件缺「待办」页签");
+  assert.ok(pv.includes("__TV.viewTab()"), "页签必须调待办模块的页签入口");
+  assert.ok(pv.includes('id="pv-todo-body"'), "页签正文缺稳定容器（待办刷新只换这一段）");
 });
 
 test("W5 §5.4 两处建档入口：共用 __PV.openCreateModal 同一弹层 + afterCreate 生成待办", () => {

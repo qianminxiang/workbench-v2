@@ -1,0 +1,20 @@
+{
+ "source": "截图 2（2026-12-01 用户提供，转待办弹窗报错路径）",
+ "note": "线索状态『待确认』，用户填完负责人/优先级/截止点『生成待办』才被后端拦。验收 c：入口前置校验后此路径不再出现。",
+ "leads": [
+  {
+   "dedup_key": "code:340322:whx-1125",
+   "dedup_layer": "L1",
+   "origin": "primary",
+   "title": "五河县职业技术学校无人机操控与维护专业实训室设备采购及安装项目",
+   "org": "五河县职业技术学校",
+   "area": "340322",
+   "date": "2026-11-25",
+   "url": "https://example.invalid/whx",
+   "amount": null,
+   "state": "discovered",
+   "needs_primary_confirm": false,
+   "first_seen": "2026-11-25"
+  }
+ ]
+}
