@@ -114,7 +114,8 @@ test('W6 · 抖音可摘除：删掉注册项后监控自洽（不渲染单页�
   };
   win.__TAURI__.window = { getCurrent: () => ({ label: 'main' }) };
 
-  let src = fs.readFileSync(path.join(SRC, 'app.js'), 'utf8');
+  // 行尾归一化：Windows checkout 给出 CRLF，而下面的 marker / end 锚点写的是 \n。
+  let src = fs.readFileSync(path.join(SRC, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
   // 精确摘除 douyin 注册块（从 `id: "douyin",` 到该对象的收尾 `},`）
   const marker = `  {\n    id: "douyin",`;
   const idx = src.indexOf(marker);

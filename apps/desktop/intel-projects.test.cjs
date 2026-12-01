@@ -24,7 +24,10 @@ const HTML = path.join(SRC, "index.html");
 
 const read = (p) => {
   assert.ok(fs.existsSync(p), `找不到文件 ${p}`);
-  return fs.readFileSync(p, "utf8");
+  // 行尾归一化：Windows runner（core.autocrlf / 默认 checkout）会给出 CRLF，
+  // 而本文件里的锚点字面量写的是 \n —— 不归一化会在 Windows 上假红两条
+  // （intel-projects 的 v3.2.0 令牌锚点、monitor-tabs 的 douyin 注册块锚点）。
+  return fs.readFileSync(p, "utf8").replace(/\r\n/g, "\n");
 };
 const mod = read(MOD);
 const app = read(APP);
