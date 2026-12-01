@@ -98,9 +98,21 @@ jobs:
           Write-Host "待跑守卫 $($files.Count) 个：$($files -join ' ')"
           node --test --test-reporter=tap $files 2>&1 | Tee-Object -FilePath apps-desktop-guards.tap
           $testRc = $LASTEXITCODE
+          Write-Host "=== TAP 汇总行（诊断）==="
+          Select-String -Path apps-desktop-guards.tap -Pattern '^# ' | ForEach-Object { Write-Host $_.Line }
+          Write-Host "=== TAP 非 ok 行（诊断）==="
+          Select-String -Path apps-desktop-guards.tap -Pattern '^not ok|# fail 1|Error|Cannot find module' | Select-Object -First 20 | ForEach-Object { Write-Host $_.Line }
           node apps/desktop/scripts/guard-gate.cjs apps-desktop-guards.tap
           if ($LASTEXITCODE -ne 0) { throw "守卫汇总判据未通过（见上方 ✗ 行）" }
           if ($testRc -ne 0) { throw "前端守卫单测失败（apps/desktop/*.test.cjs）" }
+
+      - name: 归档守卫 TAP（诊断，始终执行）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-guards-tap
+          path: apps-desktop-guards.tap
+          if-no-files-found: warn
 
       - name: 安装 tauri-cli 与 Python 依赖确认
         shell: pwsh
