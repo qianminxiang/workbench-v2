@@ -619,6 +619,32 @@ jobs:
           $noteText = (Get-Content $noteFile -Raw).Trim()
           if ($noteText.Length -lt 20) { throw "RELEASE_NOTES.md 内容过短（$($noteText.Length) 字），请补全发布说明" }
           Write-Host "   发布说明取自 RELEASE_NOTES.md（$($noteText.Length) 字）"
+          # ── 2026-12-02（v3.5.2 实际事故的两道断言）─────────────────────────────
+          # 事故原形：tag=v3.5.2 的构建里，说明首行仍写 v3.5.1、v3.5.2 出现 0 次，
+          # Release 页与线上清单都挂了一份错版说明，而全流程绿灯。
+          # 注意作用域：:163 那个 $ver 属于「规范化资产名」step，本 step 取不到；
+          # 且 pwsh 空值拼串不抛异常，`v$ver` 会变成 "v"，任何首行都含它 ⇒ 恒绿。
+          # 故此处**在同一步内重读 conf**，且判定用**精确三段版本相等**而非「包含」：
+          # 「包含」会放过 v3.5.30（发 3.5.3 时首行误写成 3.5.30 照样 PASS）。
+          $confVer = (Get-Content "apps/desktop/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
+          if ([string]::IsNullOrWhiteSpace($confVer)) { throw "tauri.conf.json 的 version 为空，无法校验说明版本" }
+          $m2 = [regex]::Match($noteText, '^#\s*综合工作台\s*v([0-9]+\.[0-9]+\.[0-9]+)(?![0-9.])')
+          if (-not $m2.Success) {
+            throw "发布说明首行格式不合规：期望以「# 综合工作台 v<三段版本>」开头，实际首行：$($noteText.Split([char]10)[0])"
+          }
+          if ($m2.Groups[1].Value -ne $confVer) {
+            throw "发布说明版本错版：首行写 v$($m2.Groups[1].Value)，但 tauri.conf.json 是 $confVer —— 说明会原样发到 Release 正文与更新清单"
+          }
+          # 第二道：tag 与 conf 版本必须一致。
+          # :202 的注释说「tag 可带补丁后缀、version 是产品版本」，但实测 17 个正式 tag
+          # 全部精确等于 v+conf；唯一 tag≠v+conf 的形态是 rc（已被 tags: ['v*','!v*-rc*'] 排除），
+          # 而 :660 的「清单资产名必须在资产表里」是**自指校验**（清单由回读的 $exe[0] 生成），
+          # 拦不住「tag=v3.5.3 但 conf 忘升仍是 3.5.2」这类白包——那种包在客户端判定 UpToDate，
+          # 用户永远收不到，而 Release 页写着 v3.5.3。故在此拦住，不给发布链留这条缝。
+          if ($tag -ne "v$confVer") {
+            throw "tag 与版本号不一致：tag=$tag，tauri.conf.json=$confVer。正式发布链要求 tag 精确等于 v+版本号；若是 rc 预发布，请走 pre-release-gate.yml"
+          }
+          Write-Host "   说明首行版本与 tag 校验通过：v$confVer"
           # 重跑同一 tag 时 gh release create 会因 Release 已存在而失败（exit 1）。
           # 先删旧 Release（保留 tag），保证「清单与资产」每次都从同一次构建重新派生；
           # 旧 Release 的资产是上一次构建的产物，留着只会让资产表出现同名多份。
