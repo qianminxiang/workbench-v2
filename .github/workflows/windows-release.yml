@@ -201,7 +201,7 @@ jobs:
           $cfg = Get-Content "apps/desktop/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
           # 资产位必须用**本次 Release 的 tag 名**，不能用 tauri.conf.json 的 version 拼：
           # tag 与 version 语义不同，若把清单指向 version 拼出的地址，会指向一个不存在的 Release。
-          # v3.4.0 版的注释在此写着「tag 可带补丁后缀如 v2.1.1」——历史核实后该说法**已失效**：
+          # 此处注释自 899ffdd（2026-10-27，conf=2.1.0 时期）起写着「tag 可带补丁后缀如 v2.1.1」——历史核实后该说法**已失效**：
           # 17 个正式 tag 全部精确等于 v+version，唯一 tag≠v+version 的形态是 rc，而 rc 已被
           # `tags: ['v*','!v*-rc*']` 排除、走 pre-release-gate.yml。故正式发布链**要求** tag 精确等于
           # v+version（发布步开头有断言拦截）；补丁后缀若真要用，需同步放开该断言并走 rc 流程。
@@ -639,7 +639,7 @@ jobs:
             throw "发布说明版本错版：首行写 v$($m2.Groups[1].Value)，但 tauri.conf.json 是 $confVer —— 说明会原样发到 Release 正文与更新清单"
           }
           # 第二道：tag 与 conf 版本必须一致。
-          # :202 的注释说「tag 可带补丁后缀、version 是产品版本」，但实测 17 个正式 tag
+          # 该能力曾以注释形式在资产位附近声明（「tag 可带补丁后缀」），但实测 17 个正式 tag
           # 全部精确等于 v+conf；唯一 tag≠v+conf 的形态是 rc（已被 tags: ['v*','!v*-rc*'] 排除），
           # 而 :660 的「清单资产名必须在资产表里」是**自指校验**（清单由回读的 $exe[0] 生成），
           # 拦不住「tag=v3.5.3 但 conf 忘升仍是 3.5.2」这类白包——那种包在客户端判定 UpToDate，
