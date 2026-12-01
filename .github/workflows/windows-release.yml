@@ -200,8 +200,11 @@ jobs:
         run: |
           $cfg = Get-Content "apps/desktop/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
           # 资产位必须用**本次 Release 的 tag 名**，不能用 tauri.conf.json 的 version 拼：
-          # 两者语义不同（tag 可带补丁后缀如 v2.1.1，version 是产品版本），
-          # 用 version 拼会在 tag≠v<version> 时把清单指向一个不存在的 Release。
+          # tag 与 version 语义不同，若把清单指向 version 拼出的地址，会指向一个不存在的 Release。
+          # v3.4.0 版的注释在此写着「tag 可带补丁后缀如 v2.1.1」——历史核实后该说法**已失效**：
+          # 17 个正式 tag 全部精确等于 v+version，唯一 tag≠v+version 的形态是 rc，而 rc 已被
+          # `tags: ['v*','!v*-rc*']` 排除、走 pre-release-gate.yml。故正式发布链**要求** tag 精确等于
+          # v+version（发布步开头有断言拦截）；补丁后缀若真要用，需同步放开该断言并走 rc 流程。
           # 手动触发（workflow_dispatch 无 tag）时退回 v<version>，只作占位不发 Release。
           $tagName = $env:GITHUB_REF_NAME
           if ([string]::IsNullOrWhiteSpace($tagName) -or $tagName -notlike "v*") { $tagName = "v$($cfg.version)" }
@@ -628,7 +631,7 @@ jobs:
           # 「包含」会放过 v3.5.30（发 3.5.3 时首行误写成 3.5.30 照样 PASS）。
           $confVer = (Get-Content "apps/desktop/src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
           if ([string]::IsNullOrWhiteSpace($confVer)) { throw "tauri.conf.json 的 version 为空，无法校验说明版本" }
-          $m2 = [regex]::Match($noteText, '^#\s*综合工作台\s*v([0-9]+\.[0-9]+\.[0-9]+)(?![0-9.])')
+          $m2 = [regex]::Match($noteText, '^#[ \t]+综合工作台[ \t]+v([0-9]+\.[0-9]+\.[0-9]+)(?![0-9.])')
           if (-not $m2.Success) {
             throw "发布说明首行格式不合规：期望以「# 综合工作台 v<三段版本>」开头，实际首行：$($noteText.Split([char]10)[0])"
           }
