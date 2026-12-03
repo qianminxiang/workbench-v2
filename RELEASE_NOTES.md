@@ -2,7 +2,7 @@
 
 发布日期：2026-12-01（v3.5.2 同日补发）
 基线：v3.5.2（2026-12-01，渠道网点五项改版）；v3.5.3 补齐 v3.5.2 漏发的招标与待办两项改版，数据层不动
-本版门禁：前端守卫 `node --test apps/desktop/*.test.cjs` 全量实跑 **125 例 / 124 过 / 1 红**（14 个测试文件）；唯一红项为 `W9 · 活站实测 luan`（外部站点响应缺 `totalcount`），v3.5.2 发行树同用例同为 1 红（发行树 118 例 / 117 过），属出包前既有项、非本版引入。本版新增的两组用例（`intel-leads-merge.test.cjs` 5 例、`v352-todo-tab-e2e.test.cjs` 2 例）全部通过，正是发行树 118 → 本版 125 的差额来源
+本版门禁：前端守卫 `node --test apps/desktop/*.test.cjs` 全量实跑 **132 例 / 131 过 / 1 红**（15 个测试文件）；唯一红项为 `W9 · 活站实测 luan`（外部站点响应缺 `totalcount`），v3.5.2 发行树同用例同为 1 红（发行树 118 例 / 117 过），属出包前既有项、非本版引入。本版新增的三组用例（`intel-leads-merge.test.cjs` 5 例、`v352-todo-tab-e2e.test.cjs` 2 例、`v352-todo-merge-guards.test.cjs` 7 例）全部通过，正是发行树 118 → 本版 132 的差额来源
 
 本版承接你 12-01 拍板的两条改版：#846 招标版块下半截旧面板退役、#848 待办版块并入跟踪页。
 
@@ -43,8 +43,8 @@
 
 ## 门禁与验证
 
-- 前端守卫全量（14 个测试文件逐文件实跑汇总）：**125 例 / 124 过 / 1 红**；红项 `W9 · 活站实测 luan` 为外部站点响应问题（缺 `totalcount`），v3.5.2 发行树同红，**非本版回归**
-- 新增两组守卫：#846 零残留 + 线索区并入（`intel-projects.test.cjs` 改写、`intel-leads-merge.test.cjs` 5 例）、#848 跨单交界端到端（`v352-todo-tab-e2e.test.cjs` 2 例，jsdom 真点击：线索确认 → 转待办 → 跟踪页待办页签可见且状态正确；反证待确认不许直接派发）
+- 前端守卫全量（15 个测试文件逐文件实跑汇总）：**132 例 / 131 过 / 1 红**；红项 `W9 · 活站实测 luan` 为外部站点响应问题（缺 `totalcount`），v3.5.2 发行树同红，**非本版回归**
+- 新增三组守卫：#846 零残留 + 线索区并入（`intel-projects.test.cjs` 改写、`intel-leads-merge.test.cjs` 5 例）、#848 跨单交界端到端（`v352-todo-tab-e2e.test.cjs` 2 例，jsdom 真点击：线索确认 → 转待办 → 跟踪页待办页签可见且状态正确；反证待确认不许直接派发）、#848 无死链与能力不缩水契约（`v352-todo-merge-guards.test.cjs` 7 例：导航零残留、深链有承接、四态筛选不加计数位、8 控件 7 绑定、两条 `todo_create` 载荷逐字节）
 - 端到端用例的模块装载改走真实 `<script>` 注入（而非 `win.eval`）：浏览器里 `const $ / render / YEAR` 落在全局词法环境，后加载脚本靠它解析；jsdom 的 `win.eval` 每次是独立作用域、不外泄，改真 script 后才与浏览器同构
 - Rust 侧（wb-core / wbd）：Rust 改动源自 v3.5.2（渠道网点年度累计：`crates/wb-core/src/intel.rs` 新增 `DealerYearStat` 与 `accumulate_dealer_year`，`src-tauri/src/lib.rs` 增命令注册），本版原样继承、未再改 Rust 代码
 
