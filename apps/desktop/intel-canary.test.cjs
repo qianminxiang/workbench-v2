@@ -90,7 +90,8 @@ const ENABLED = releaseEnabled();
 
 // ─────────────────────────────────────────────────────────────────────────
 // §2 build_epoint_request 的 JS 同语义重建（与 intel.rs:637 逐字段对齐）
-//   URL：base + prefix + （huangshan 旧端点 getFullTextData，其余 getFullTextDataNew）
+//   URL：base + prefix + /rest/esinteligentsearch/getFullTextDataNew
+//   （v3.5.4：黄山站旧端点 getFullTextData 已随非皖北站移除，只剩新端点一种形态）
 //   body：token "" / pn=page（0 起）/ rn=cfg.rn / sdt / edt / wd / fields "title;content"
 //         / cnum / sort "{'webdate':'0'}" / ssort "title" / cl 500 / terminal "" / condition []
 //         / time null（v2.3.0 修正①：time 必须空，二次过滤会漏）
@@ -98,9 +99,7 @@ const ENABLED = releaseEnabled();
 function buildEpointRequest(spec, wd, start, end, page) {
   const cfg = spec.epoint;
   assert.ok(cfg, 'epoint site');
-  const path = spec.id === 'huangshan'
-    ? `${cfg.prefix}/rest/esinteligentsearch/getFullTextData`
-    : `${cfg.prefix}/rest/esinteligentsearch/getFullTextDataNew`;
+  const path = `${cfg.prefix}/rest/esinteligentsearch/getFullTextDataNew`;
   return {
     url: spec.base + path,
     body: {
@@ -163,15 +162,22 @@ test('W9 · 时间窗：lib.rs 用 add_days(-90) 起、today 止', () => {
   assert.ok(seg.includes('to_iso()'), '窗口日期必须走 to_iso()（yyyy-MM-dd）');
 });
 
-test('W9 · 源站注册表：21 站齐全', () => {
-  assert.strictEqual(REGISTRY.length, 21);
+test('W9 · 源站注册表：18 站（只留皖北口径）', () => {
+  // v3.5.4（用户 2026-12-27 要求：源站清单只留皖北 + 加入皖北农场采购搜索）：
+  // 4 省级/全国通道 + 皖北七市交易平台 7 + 皖北七市农业农村局 7 = 18。
+  assert.strictEqual(REGISTRY.length, 18);
   const ids = REGISTRY.map((s) => s.id);
   for (const id of ['ggzy_ah', 'huicaiyun', 'ccgp', 'deal_ggzy',
-    'anqing', 'chuzhou', 'maanshan', 'luan', 'bozhou', 'hefei', 'xuancheng',
-    'fuyang', 'suzhou_ah', 'wuhu', 'chizhou', 'bengbu', 'huainan', 'huaibei', 'huangshan',
-    'tongling', 'pjwnc']) {
+    'chuzhou', 'bozhou', 'fuyang', 'suzhou_ah', 'bengbu', 'huainan', 'huaibei',
+    'gov_huaibei', 'gov_bozhou', 'gov_suzhou', 'gov_bengbu', 'gov_fuyang', 'gov_huainan', 'gov_chuzhou']) {
     assert.ok(ids.includes(id), `注册表缺 ${id}`);
   }
+  // 反方向：非皖北地市站与企业官网源必须已移除（用户点名的「池州等非皖北区域」）
+  for (const gone of ['anqing', 'maanshan', 'luan', 'hefei', 'xuancheng', 'wuhu', 'chizhou', 'huangshan', 'tongling', 'pjwnc']) {
+    assert.ok(!ids.includes(gone), `非皖北源 ${gone} 必须已移除`);
+  }
+  // 农业农村局 7 站必须是 GovAgri 档（农场采购源）
+  assert.strictEqual(REGISTRY.filter((s) => s.tier === 'GovAgri').length, 7, '皖北七市农业农村局农场采购源');
 });
 
 test('W9 · Epoint 特例站逐站参数（§三「各源特殊参数」全表）', () => {
@@ -183,27 +189,23 @@ test('W9 · Epoint 特例站逐站参数（§三「各源特殊参数」全表�
   // 淮南：double_wrap = true（响应双层包装）
   assert.strictEqual(byId('huainan').epoint.double_wrap, true);
   assert.strictEqual(byId('huainan').epoint.prefix, '');
-  // 黄山：/inteligentSearch 前缀（v2.3.0 实测 403 Missing authorization header）
-  assert.strictEqual(byId('huangshan').epoint.prefix, '/inteligentSearch');
-  // 六安 / 阜阳：cnum = 001
-  assert.strictEqual(byId('luan').epoint.cnum, '001');
+  // 阜阳：cnum = 001（六安站已随非皖北移除，同形态断言落在阜阳）
   assert.strictEqual(byId('fuyang').epoint.cnum, '001');
   // 滁州：/inteligentsearchNew
   assert.strictEqual(byId('chuzhou').epoint.prefix, '/inteligentsearchNew');
-  // 马鞍山：_es 根路径 + 单页上限 10
-  assert.strictEqual(byId('maanshan').epoint.prefix, '');
-  assert.strictEqual(byId('maanshan').epoint.rn, 10);
-  // 宣城：_es 根路径
-  assert.strictEqual(byId('xuancheng').epoint.prefix, '');
-  // 标准站（安庆/亳州/合肥/蚌埠/淮北/铜陵）：EpointCfg::std()
-  for (const id of ['anqing', 'bozhou', 'hefei', 'bengbu', 'huaibei', 'tongling']) {
+  // 标准站（亳州/蚌埠/淮北）：EpointCfg::std()
+  for (const id of ['bozhou', 'bengbu', 'huaibei']) {
     const e = byId(id).epoint;
     assert.deepStrictEqual(e, { prefix: '/inteligentsearch', cnum: '', rn: 15, double_wrap: false }, `${id} 应为 std()`);
   }
 });
 
-test('W9 · 首发闸门白名单 8 站不变', () => {
-  assert.deepStrictEqual(ENABLED, ['pjwnc', 'chuzhou', 'luan', 'bozhou', 'suzhou_ah', 'bengbu', 'huaibei', 'chizhou']);
+test('W9 · 首发闸门白名单 12 站（皖北 5 交易平台 + 7 农业农村局）', () => {
+  // v3.5.4：清单只留皖北，白名单同步改为实测可用的 5 个交易平台站 + 7 个农场采购源。
+  // 阜阳/淮南交易平台 2026-12-27 实测 502（端点组合全失败），代码保留、暂不开；
+  // 农业农村局 7 站同日逐站实测列表页可解析，全部开启。
+  assert.deepStrictEqual(ENABLED, ['chuzhou', 'bozhou', 'suzhou_ah', 'bengbu', 'huaibei',
+    'gov_huaibei', 'gov_bozhou', 'gov_suzhou', 'gov_bengbu', 'gov_fuyang', 'gov_huainan', 'gov_chuzhou']);
 });
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -222,23 +224,15 @@ test('W9 · 标准站请求体逐字段 diff（以亳州为例，90 天窗 + 全
   assert.strictEqual(days, 90);
 });
 
-test('W9 · 特例站请求体逐字段 diff（宿州 / 六安 / 马鞍山 / 黄山 / 滁州）', () => {
+test('W9 · 特例站请求体逐字段 diff（宿州 / 阜阳 / 滁州）', () => {
   const sz = buildEpointRequest(byId('suzhou_ah'), KEYWORD, START_90, toIso(TODAY), 0);
   assert.strictEqual(sz.url, 'https://ggzyjy.ahsz.gov.cn/XZinteligentsearch/rest/esinteligentsearch/getFullTextDataNew');
   assert.strictEqual(sz.body.cnum, '001;002;003;004;005;006;007');
 
-  const la = buildEpointRequest(byId('luan'), KEYWORD, START_90, toIso(TODAY), 0);
-  assert.strictEqual(la.url, 'https://ggzy.luan.gov.cn/inteligentsearch/rest/esinteligentsearch/getFullTextDataNew');
-  assert.strictEqual(la.body.cnum, '001');
-
-  const mas = buildEpointRequest(byId('maanshan'), KEYWORD, START_90, toIso(TODAY), 3);
-  assert.strictEqual(mas.url, 'https://ggzy.mas.gov.cn/rest/esinteligentsearch/getFullTextDataNew');
-  assert.strictEqual(mas.body.rn, 10);
-  assert.strictEqual(mas.body.pn, 3); // pn 随页码（0 起），不是 1 起
-
-  // 黄山走旧端点 getFullTextData（无 New）
-  const hs = buildEpointRequest(byId('huangshan'), KEYWORD, START_90, toIso(TODAY), 0);
-  assert.strictEqual(hs.url, 'https://ggzy.huangshan.gov.cn/inteligentSearch/rest/esinteligentsearch/getFullTextData');
+  const fy = buildEpointRequest(byId('fuyang'), KEYWORD, START_90, toIso(TODAY), 3);
+  assert.strictEqual(fy.url, 'https://ggzy.fuyang.gov.cn/inteligentsearch/rest/esinteligentsearch/getFullTextDataNew');
+  assert.strictEqual(fy.body.cnum, '001');
+  assert.strictEqual(fy.body.pn, 3); // pn 随页码（0 起），不是 1 起
 
   const cz = buildEpointRequest(byId('chuzhou'), KEYWORD, START_90, toIso(TODAY), 0);
   assert.strictEqual(cz.url, 'https://ggzy.chuzhou.gov.cn/inteligentsearchNew/rest/esinteligentsearch/getFullTextDataNew');
@@ -246,10 +240,10 @@ test('W9 · 特例站请求体逐字段 diff（宿州 / 六安 / 马鞍山 / 黄
 
 // ─────────────────────────────────────────────────────────────────────────
 // §3 断言：活站实测（契约 → 重建请求体 → 真站点响应命中）
-//   覆盖三个形态：标准+特例 cnum（六安）、独立前缀+全串 cnum（宿州）、独立前缀（滁州）。
+//   覆盖三个形态：特例 cnum（阜阳）、独立前缀+全串 cnum（宿州）、独立前缀（滁州）。
 //   这是金丝雀：站点若改了接口/风控，这里先红，先修再合。
 // ─────────────────────────────────────────────────────────────────────────
-const LIVE_SITES = ['luan', 'suzhou_ah', 'chuzhou'];
+const LIVE_SITES = ['suzhou_ah', 'chuzhou', 'huaibei'];
 const liveEvidence = [];
 
 // SKIP_LIVE 门控（2026-11-25 追加授权，归 W9 PR #9 边界；与 guard-gate.cjs 判据联合对齐）：

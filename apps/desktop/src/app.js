@@ -247,8 +247,11 @@ const diagText = (g) => [
 ].join("\n");
 
 function tierZh(t) {
+  // v3.5.4：Rust 端 intel_get 用 `format!("{:?}", tier)` 下发 CamelCase（如 `GovAgri`），
+  // 而本表历史上只认 snake_case（`gov_agri`）——不归一化就会把 `GovAgri` 原样显示给用户。
+  const key = String(t || "").replace(/[A-Z]/g, (c) => "_" + c.toLowerCase()).replace(/^_/, "");
   return { provincial_main: "省级主通道", provincial_fallback: "省级兜底", city_batch1: "一批",
-    city_batch2: "二批", city_weekly: "周频观察", manual_only: "人工通道", infeasible: "不可行" }[t] || t;
+    city_batch2: "二批", city_weekly: "周频观察", gov_agri: "农场采购", manual_only: "人工通道", infeasible: "不可行" }[key] || t;
 }
 function viewIntel() {
   // v3.3.1 · 公告清单页删除：情报舱只保留「项目进程」（方案 A 主从双栏）。

@@ -38,6 +38,9 @@ pub enum SourceKind {
     EnterpriseCms,
     /// 招标聚合站（乙方宝一类）：**辅源**，只作初筛，不独立成线索
     AggregatorHtml,
+    /// 皖北七市农业农村局「通知/公示公告」栏目（v3.5.4）：**农场采购**主源。
+    /// 列表页 + 逐条详情正文，按「采购动作词 × 农场主题词」分类，与无人机主题词表无关。
+    GovAgriHtml,
 }
 
 impl SourceKind {
@@ -54,12 +57,16 @@ impl SourceKind {
     /// Epoint / 池州 / 芜湖的检索接口**本身就回正文**（实测 content 字段 503 字节起），
     /// 不必二次请求；企业官网与聚合站的列表页只有标题，正文要逐条进详情页取。
     pub fn needs_detail_fetch(self) -> bool {
-        matches!(self, SourceKind::EnterpriseCms | SourceKind::AggregatorHtml)
+        matches!(self, SourceKind::EnterpriseCms | SourceKind::AggregatorHtml | SourceKind::GovAgriHtml)
     }
 }
 
-/// 站点 id → 源类型。注册表不新增字段，避免与既有 20 项 SiteSpec 字面量冲突。
+/// 站点 id → 源类型。注册表不新增字段，避免与既有 SiteSpec 字面量冲突。
 pub fn kind_of(site_id: &str) -> SourceKind {
+    // v3.5.4：皖北七市农业农村局（gov_huaibei … gov_chuzhou）统一走农场采购适配器
+    if site_id.starts_with("gov_") {
+        return SourceKind::GovAgriHtml;
+    }
     match site_id {
         "chizhou" => SourceKind::ChizhouJson,
         "wuhu" => SourceKind::WuhuDotNet,
@@ -629,6 +636,294 @@ pub fn fetch_html_source(
 }
 
 // ─────────────────────────────────────────────────────────────────────────
+// 皖北七市农业农村局「农场采购」源（v3.5.4）
+// ─────────────────────────────────────────────────────────────────────────
+/// 七站抓取配置：列表页绝对地址 + 详情链接特征串 + 站点根地址 + 所在地市。
+///
+/// 与 `HtmlSourceCfg` 分开的原因：农场采购源是**一类新源**（七个站同一形态），
+/// 且分类口径不是「无人机主题词」而是「采购动作 × 农场主题」，两者混在一个结构里必然漂移。
+#[derive(Debug, Clone, Copy)]
+pub struct GovAgriCfg {
+    pub site_id: &'static str,
+    pub list_url: &'static str,
+    /// 列表页里详情链接的特征串（用于定位条目，顺带滤掉栏目/翻页链接）
+    pub detail_prefix: &'static str,
+    pub base: &'static str,
+    pub area: &'static str,
+}
+
+/// 皖北七市农业农村局栏目（2026-12-27 逐站实测：列表页服务端渲染、含日期与详情链接）。
+pub const GOV_AGRI_SITES: &[GovAgriCfg] = &[
+    GovAgriCfg {
+        site_id: "gov_huaibei",
+        list_url: "https://ny.huaibei.gov.cn/xxfb/tzgg/index.html",
+        detail_prefix: "/xxfb/tzgg/",
+        base: "https://ny.huaibei.gov.cn",
+        area: "淮北",
+    },
+    GovAgriCfg {
+        site_id: "gov_bozhou",
+        list_url: "https://nyncj.bozhou.gov.cn/Content/showList/3867/page_1.html",
+        detail_prefix: "/Content/show/",
+        base: "https://nyncj.bozhou.gov.cn",
+        area: "亳州",
+    },
+    GovAgriCfg {
+        site_id: "gov_suzhou",
+        list_url: "https://nyncj.ahsz.gov.cn/tzgg/index.html",
+        detail_prefix: "/tzgg/",
+        base: "https://nyncj.ahsz.gov.cn",
+        area: "宿州",
+    },
+    GovAgriCfg {
+        site_id: "gov_bengbu",
+        list_url: "https://nyncj.bengbu.gov.cn/xwdt/tzgg/index.html",
+        detail_prefix: "/xwdt/tzgg/",
+        base: "https://nyncj.bengbu.gov.cn",
+        area: "蚌埠",
+    },
+    GovAgriCfg {
+        site_id: "gov_fuyang",
+        list_url: "https://nync.fy.gov.cn/Content/showList/4759/page_1.html",
+        detail_prefix: "/Content/show/",
+        base: "https://nync.fy.gov.cn",
+        area: "阜阳",
+    },
+    GovAgriCfg {
+        site_id: "gov_huainan",
+        list_url: "https://nyncj.huainan.gov.cn/xwzx/tzgg/index.html",
+        detail_prefix: "/xwzx/tzgg/",
+        base: "https://nyncj.huainan.gov.cn",
+        area: "淮南",
+    },
+    GovAgriCfg {
+        site_id: "gov_chuzhou",
+        list_url: "https://nyncj.chuzhou.gov.cn/xwdt/tzgg/index.html",
+        detail_prefix: "/xwdt/tzgg/",
+        base: "https://nyncj.chuzhou.gov.cn",
+        area: "滁州",
+    },
+];
+
+/// 站 id → 农场采购抓取配置。
+pub fn gov_cfg(site_id: &str) -> Option<&'static GovAgriCfg> {
+    GOV_AGRI_SITES.iter().find(|c| c.site_id == site_id)
+}
+
+/// 每站最多进详情页取正文的条数（控制对政府站的压力；列表候选通常 5~15 条）。
+pub const MAX_GOV_DETAIL_FETCH: usize = 12;
+
+/// 采购动作词：标题或正文出现即视为「采购类」公告。
+/// 词表来自 2026-12-26 七站列表页抽样（`nong/w7.py`）与 2026-12-27 逐站复核。
+pub const PROCURE_WORDS: &[&str] = &[
+    "招标", "采购", "磋商", "询价", "竞谈", "谈判", "邀标", "中标", "成交", "遴选", "比选", "招标代理",
+    "代理机构", "招租", "招商", "标段", "评标", "投标", "框架协议", "协议供货", "竞争性", "征集",
+];
+
+/// 农场/农业主题词：判断「这条采购是不是农口的」。
+pub const FARM_WORDS: &[&str] = &[
+    "农机", "无人机", "植保", "飞防", "拖拉机", "收割机", "播种机", "插秧机", "育秧", "烘干", "灌溉",
+    "喷灌", "高标准农田", "农田建设", "农田水利", "农资", "种子", "化肥", "农药", "兽药", "疫苗", "饲料",
+    "温室", "大棚", "养殖", "水产", "冷链", "仓储", "社会化服务", "统防统治", "秸秆", "综合农事",
+    "土地整治", "耕地", "土壤", "农业机械", "设施农业", "畜禽", "屠宰", "农业保险", "产业园",
+];
+
+/// 人事/表彰词：出现即排除，避免「职称评审通过人员名单」这类公告混进采购线索。
+pub const FARM_HR_WORDS: &[&str] = &["职称", "先进个人", "先进集体", "表彰", "任免", "拟聘", "公务员", "评审通过", "获奖名单"];
+
+fn words_hit(words: &[&str], hay: &str) -> Vec<String> {
+    words.iter().copied().filter(|w| hay.contains(w)).map(|w| w.to_string()).collect()
+}
+
+/// 农场采购分类（与无人机主题词表 `classify` 完全独立的第二套口径）。
+///
+/// 判定顺序：人事/表彰 → 排除；「采购动作 + 农场主题」→ 相关；只有采购 → 疑似；
+/// 只有农场主题 → 疑似（是行业动态、不一定是采购）；都没有 → 排除。
+pub fn classify_farm_procure(title: &str, body: &str) -> (Relevance, Vec<String>) {
+    let mut reasons = Vec::new();
+    let hr = words_hit(FARM_HR_WORDS, title);
+    if !hr.is_empty() {
+        reasons.push(format!("人事/表彰类（不进采购线索）:{}", hr.join("、")));
+        return (Relevance::Excluded, reasons);
+    }
+    let full = format!("{}{}", title, body);
+    let p_title = words_hit(PROCURE_WORDS, title);
+    let f_title = words_hit(FARM_WORDS, title);
+    let p_body = words_hit(PROCURE_WORDS, &body);
+    let f_body = words_hit(FARM_WORDS, &body);
+    let farm = !f_title.is_empty() || !f_body.is_empty();
+    let procure = !p_title.is_empty() || !p_body.is_empty();
+
+    let mut note = |tag: &str, ws: &[String]| {
+        if !ws.is_empty() {
+            let show: Vec<String> = ws.iter().take(6).cloned().collect();
+            reasons.push(format!("{}:{}", tag, show.join("、")));
+        }
+    };
+    if !p_title.is_empty() && farm {
+        note("标题采购词", &p_title);
+        note("农场主题词", &f_title);
+        note("正文农场词", &f_body);
+        return (Relevance::Core, reasons);
+    }
+    if p_title.is_empty() && !f_title.is_empty() && !p_body.is_empty() {
+        note("标题农场词", &f_title);
+        note("正文采购词", &p_body);
+        return (Relevance::Core, reasons);
+    }
+    if procure && !farm {
+        note("采购词", &p_title);
+        note("正文采购词", &p_body);
+        reasons.push("采购类但未识别农场主题词，待人工改判".into());
+        return (Relevance::Suspect, reasons);
+    }
+    if farm {
+        note("农场主题词", &f_title);
+        note("正文农场词", &f_body);
+        reasons.push("农口公告但未见采购动作词，待人工改判".into());
+        return (Relevance::Suspect, reasons);
+    }
+    reasons.push("既无采购动作词也无农场主题词".into());
+    (Relevance::Excluded, reasons)
+}
+
+/// 列表页 → 条目（标题 + 绝对详情地址 + 日期）。
+///
+/// 与 `parse_list_entries` 的差别：政府站列表里混着栏目链接（`showList/…`、`index.html`、
+/// 分页 `list_2.shtml`），必须显式滤掉；日期可能排在链接前（`<span>日期</span><a>`）
+/// 也可能排在链接后（`<a>标题</a><span>日期</span>`），两边都试。
+pub fn parse_gov_entries(html: &str, cfg: &GovAgriCfg) -> Vec<ListEntry> {
+    let mut out: Vec<ListEntry> = Vec::new();
+    let mut pos = 0usize;
+    while let Some(i) = html[pos..].find(cfg.detail_prefix) {
+        let start = pos + i;
+        let seg = &html[start..];
+        let href_end = match seg.find('"') {
+            Some(x) => x,
+            None => break,
+        };
+        let href = seg[..href_end].to_string();
+        let after = &seg[href_end..];
+        let title = match (after.find('>'), after.find("</a>")) {
+            (Some(gt), Some(lt)) if lt > gt => clean_text(&after[gt + 1..lt]),
+            _ => String::new(),
+        };
+        let is_nav = href.contains("index")
+            || href.contains("showList")
+            || href.contains("page_")
+            || href.contains("list.")
+            || href.ends_with('/');
+        // 日期①：链接前 200 字符内最后一个 YYYY-MM-DD（char boundary 回退，防多字节切片 panic）
+        let mut pre_from = start.saturating_sub(200);
+        while pre_from < start && !html.is_char_boundary(pre_from) {
+            pre_from += 1;
+        }
+        let date_pre = last_date_in(&html[pre_from..start]);
+        // 日期②：`</a>` 之后 160 字符内（部分站日期排在标题后面）
+        let date_post = after.find("</a>").and_then(|lt| {
+            let abs = start + href_end + lt + 4;
+            let mut to = (abs + 160).min(html.len());
+            while to > abs && !html.is_char_boundary(to) {
+                to -= 1;
+            }
+            last_date_in(&html[abs..to])
+        });
+        let date = date_pre.or(date_post).unwrap_or_default();
+        let url = if href.starts_with("http") {
+            href.clone()
+        } else if href.starts_with('/') {
+            format!("{}{}", cfg.base, href)
+        } else {
+            format!("{}/{}", cfg.base, href)
+        };
+        let tlen = title.chars().count();
+        if !is_nav && (8..=100).contains(&tlen) && !out.iter().any(|x| x.url == url) {
+            out.push(ListEntry { title, url, date });
+        }
+        pos = start + href_end.max(1);
+    }
+    out
+}
+
+/// 农场采购源抓取：列表页 → 候选条目 → （限条数）详情正文 → 分类 → 入库条目。
+///
+/// 与无人机源的区别：**不再用 `apply_two_stage`**，改用 [`classify_farm_procure`]——
+/// 农场采购的判定是「采购动作 × 农场主题」，与「无人机主题词 7 个」是两套口径。
+pub fn fetch_gov_agri(
+    spec: &SiteSpec,
+    http: &dyn Http,
+    start: &str,
+    end: &str,
+    today: &str,
+    max_items: usize,
+) -> Result<Vec<IntelItem>, FetchFail> {
+    let cfg = gov_cfg(spec.id)
+        .ok_or_else(|| FetchFail::local(FetchStatus::ParseError, "该站未登记农场采购抓取配置"))?;
+    let list_html = http
+        .get(cfg.list_url, Duration::from_secs(FETCH_TIMEOUT_SECS))
+        .map_err(|e| FetchFail::from_http(&e, cfg.list_url, 1))?;
+    ensure_not_blocked(&list_html, cfg.list_url)?;
+    let entries = parse_gov_entries(&list_html, cfg);
+    if entries.is_empty() {
+        return Err(FetchFail {
+            body_head: head_chars(&list_html, DIAG_BODY_CHARS),
+            ..FetchFail::local(FetchStatus::ParseError, "列表页未解析到公告条目（站点结构可能变更）")
+        });
+    }
+    let mut items = Vec::new();
+    let mut detail_budget = MAX_GOV_DETAIL_FETCH;
+    for e in entries {
+        // 日期窗过滤：无日期的条目保留（incomplete 如实标出），有日期的按窗裁
+        if !e.date.is_empty() {
+            if !start.is_empty() && e.date.as_str() < start {
+                continue;
+            }
+            if !end.is_empty() && e.date.as_str() > end {
+                continue;
+            }
+        }
+        let candidate = PROCURE_WORDS.iter().any(|w| e.title.contains(w))
+            || FARM_WORDS.iter().any(|w| e.title.contains(w));
+        let body = if candidate && detail_budget > 0 {
+            detail_budget -= 1;
+            match http.get(&e.url, Duration::from_secs(FETCH_TIMEOUT_SECS)) {
+                Ok(h) => html_to_text(&h),
+                // 单条详情失败不拖垮整源：正文留空、该条标 incomplete
+                Err(_) => String::new(),
+            }
+        } else {
+            String::new()
+        };
+        let (relevance, reasons) = classify_farm_procure(&e.title, &body);
+        if relevance == Relevance::Excluded {
+            continue;
+        }
+        items.push(IntelItem {
+            key: format!("{}|{}", spec.id, e.url.trim()),
+            site_id: spec.id.to_string(),
+            site_name: spec.name.to_string(),
+            title: e.title.clone(),
+            org: format!("{}市农业农村局", cfg.area),
+            area: cfg.area.to_string(),
+            date: e.date.clone(),
+            amount: None,
+            url: e.url.clone(),
+            relevance,
+            reasons,
+            incomplete: e.date.is_empty() || body.is_empty(),
+            manual_verdict: false,
+            first_seen: today.to_string(),
+            body_head: crate::intel::head_chars(&body, 600),
+            native_code: None,
+        });
+        if items.len() >= max_items {
+            break;
+        }
+    }
+    Ok(items)
+}
+
+// ─────────────────────────────────────────────────────────────────────────
 // 统一分派（intel.rs 的 fetch_site 调这里，避免两处各自 match）
 // ─────────────────────────────────────────────────────────────────────────
 /// 按源类型抓取。`Http` 由调用方提供（生产 `UreqFetcher`，测试 mock）。
@@ -674,6 +969,7 @@ pub fn fetch_by_kind(
             };
             fetch_html_source(&cfg, http, wd, start, end, today, 20)
         }
+        SourceKind::GovAgriHtml => fetch_gov_agri(spec, http, start, end, today, 40),
         SourceKind::EpointFulltext => Err(FetchFail::local(
             FetchStatus::ParseError,
             "Epoint 源由 intel::fetch_epoint 处理（本分派不接管）",
