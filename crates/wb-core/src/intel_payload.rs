@@ -42,6 +42,72 @@ use crate::intel_stage::{Stage, StageSource};
 use crate::intel_store::read_project_timeline;
 use crate::store::{Store, StoreError};
 
+/// v3.5.19（2026-12-19 用户：「标记无关后…二次抓取到也不再显示」）：读取侧排除口径。
+///
+/// 一次把两级抑制传进载荷构建，避免「列表挡了、明细没挡」「键挡了、URL 没挡」这类口径分叉：
+/// - `projects`：引擎项目键前缀（老口径）+ 卡片聚合键（`k:…`）+ 采购人缺失卡的名称键（`n:…`）；
+/// - `urls`：卡片键 → 该卡名下公告 URL（含转载副本），同一公告换键重抓也挡得住。
+#[derive(Debug, Clone, Default)]
+pub struct IntelExclusions {
+    pub projects: BTreeSet<String>,
+    pub urls: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl IntelExclusions {
+    /// 由持久化状态（`intel_state.json`）构造。
+    pub fn from_state(st: &crate::intel::IntelState) -> Self {
+        Self {
+            projects: st.excluded_projects.clone(),
+            urls: st.excluded_urls.clone(),
+        }
+    }
+
+    fn any_url(&self) -> impl Iterator<Item = &String> {
+        self.urls.values().flatten()
+    }
+
+    /// 单条记录是否被抑制：引擎键前缀命中，或该公告 URL 命中抑制表。
+    pub fn hits_record(&self, engine_key: &str, url: &str) -> bool {
+        if self
+            .projects
+            .iter()
+            .any(|p| engine_key.starts_with(p.as_str()))
+        {
+            return true;
+        }
+        let u = url.trim();
+        !u.is_empty() && self.any_url().any(|x| x == u)
+    }
+
+    /// 按**字符串聚合键**判定（详情载荷拿到的是 `agg_key` 字符串，没有 AggKey 对象）。
+    /// 除前缀命中外还要兜住 `n:<项目名>` 别名键：采购人缺失时列表卡键是 `k:|<名>`，
+    /// 而登记时同时写了 `n:<名>`，只按 `starts_with` 判会漏掉这一半（v3.5.19 补）。
+    pub fn hits_key_str(&self, key_str: &str) -> bool {
+        if self.projects.iter().any(|p| key_str.starts_with(p.as_str())) {
+            return true;
+        }
+        if let Some(rest) = key_str.strip_prefix("k:") {
+            // `k:<采购人归一>|<项目名归一>`，采购人缺失时是 `k:|<项目名归一>`。
+            // 取竖线之后的项目名部分，命中 `n:<项目名归一>` 即视为同一项目——
+            // 这是「采购人回填后换了聚合键、但项目还是那个项目」的兜底。
+            if let Some((_, name)) = rest.split_once('|') {
+                if self.projects.contains(&format!("n:{}", name)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// 整卡是否被抑制：聚合键命中，或名称抑制键（`n:<项目名归一>`）命中。
+    pub fn hits_group(&self, key: &AggKey) -> bool {
+        self.projects.contains(&key.key)
+            || self
+                .projects
+                .contains(&format!("n:{}", key.name_norm))
+    }
+}
+
 /// 项目来源（规格 §2「项目来源两类」）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -590,7 +656,7 @@ pub fn project_list_payload(
     store: &Store,
     stage: Option<&str>,
     limit: usize,
-    excluded_projects: &std::collections::BTreeSet<String>,
+    excluded: &IntelExclusions,
 ) -> Result<ProjectListPayload, StoreError> {
     let filter = match stage.map(|s| s.trim()).unwrap_or("") {
         "" => None,
@@ -603,9 +669,10 @@ pub fn project_list_payload(
 
     let rows = load_announcements(store)?;
     // 2026-11-30 改版：项目级排除——被排除项目的卡不进列表（所有版块彻底隐藏）。
+    // v3.5.19：命中口径扩到「公告 URL」与「采购人缺失卡的名称键」，同一公告换键重抓也挡。
     let rows: Vec<AnnRow> = rows
         .into_iter()
-        .filter(|r| !excluded_projects.iter().any(|p| r.engine_key.starts_with(p.as_str())))
+        .filter(|r| !excluded.hits_record(&r.engine_key, &r.item.url))
         .collect();
     // 按聚合键重新分组：规格 §2 —— 采购人 + 项目名归一
     let mut groups: BTreeMap<String, Vec<AnnRow>> = BTreeMap::new();
@@ -615,6 +682,9 @@ pub fn project_list_payload(
         group_key_of.entry(key.key.clone()).or_insert(key.clone());
         groups.entry(key.key.clone()).or_default().push(r);
     }
+    // v3.5.19 · 整卡剔除：被标过「无关」的聚合键（含 `n:` 名称键）整组不进列表。
+    //  必须放在「跨渠道同内容合并」之前——否则被排除卡的公告可能被并进别的卡、换壳复活。
+    groups.retain(|k, _| !excluded.hits_group(&group_key_of[k]));
 
     // v3.3.1 · 跨渠道「内容完全一样」合并（口径见 [`merge_identical_sig_groups`]）。
     merge_identical_sig_groups(&mut groups);
@@ -788,7 +858,7 @@ fn merge_basis_items(key: &AggKey, stripped: &[String], ann_count: usize, source
 ///
 /// `agg_key` 可以是聚合键（`k:...`），也可以是引擎项目键（`code:`/`fp:`/`body:`）——
 /// 前者走规格口径的分组，后者退回按该引擎项目单读（保持 CLI/Tauri 两端的既有用法）。
-pub fn project_detail_payload(store: &Store, agg_key: &str, excluded_projects: &std::collections::BTreeSet<String>) -> Result<Option<ProjectDetailPayload>, StoreError> {
+pub fn project_detail_payload(store: &Store, agg_key: &str, excluded: &IntelExclusions) -> Result<Option<ProjectDetailPayload>, StoreError> {
     let key_str = agg_key.trim();
     if key_str.is_empty() {
         return Ok(None);
@@ -796,12 +866,13 @@ pub fn project_detail_payload(store: &Store, agg_key: &str, excluded_projects: &
     let rows = load_announcements(store)?;
     // 2026-11-30 改版：项目级排除——被排除项目的明细也不可读（所有版块彻底隐藏）。
     // 两种键都挡：agg_key 本身命中排除前缀（k:… 聚合键），或该项目的引擎键命中。
-    if excluded_projects.iter().any(|p| key_str.starts_with(p.as_str())) {
+    // v3.5.19：聚合键 + `n:` 名称键 + 公告 URL 三种命中都挡（与列表同一口径）。
+    if excluded.hits_key_str(key_str) {
         return Ok(None);
     }
     let rows: Vec<AnnRow> = rows
         .into_iter()
-        .filter(|r| !excluded_projects.iter().any(|p| r.engine_key.starts_with(p.as_str())))
+        .filter(|r| !excluded.hits_record(&r.engine_key, &r.item.url))
         .collect();
     if rows.is_empty() {
         return Ok(None);
@@ -1031,6 +1102,49 @@ mod tests {
     use super::*;
     use crate::intel::IntelItem;
     use crate::intel_store::persist_fetch;
+
+    /// v3.5.19（2026-12-19 用户「标记无关后…二次抓取到也不再显示」）：
+    /// 排除表两条腿都必须能挡住**重新采集**——这是「不再显示」的根，不在界面上。
+    #[test]
+    fn v3519_exclusions_block_rescrape_by_url_and_by_card_key() {
+        let mut ex = IntelExclusions::default();
+        let card = crate::intel_key::aggregate_key("石台县林业局", "森林防火无人机保障车采购项目");
+        // ① 卡片级排除（用户点「标记无关」时写入的就是这个键）
+        ex.projects.insert(card.key.clone());
+        ex.urls
+            .entry(card.key.clone())
+            .or_default()
+            .insert("https://a.example/x".to_string());
+        assert!(ex.hits_group(&card), "聚合键命中必须挡掉整卡");
+        assert!(ex.hits_key_str(&card.key), "字符串聚合键命中必须挡掉详情");
+
+        // ② 同一公告「换了引擎键」重抓（采购人缺失↔回填、归一差异）：引擎键变了，
+        //    但 URL 没变，必须照样挡——这条是「过两天又回来」的主因。
+        assert!(ex.hits_record("fp:999999", "https://a.example/x"));
+        assert!(ex.hits_record("code:ABC-1", "https://a.example/x"));
+        // 同项目的**新**公告（新 URL）不靠 URL 挡，靠聚合键挡（读取侧 hits_group）
+        assert!(!ex.hits_record("fp:999999", "https://a.example/x2"));
+        // 无关公告不得被误挡（排除不能连坐别家）
+        assert!(!ex.hits_record("fp:1", "https://b.example/y"));
+        assert!(!ex.hits_key_str("k:别的采购人|别的项目"));
+
+        // ③ 采购人缺失卡（列表键 k:|<项目名>）：登记时同时写了 n:<项目名>，
+        //    详情按字符串键判定必须也能命中这一半。
+        let mut ex2 = IntelExclusions::default();
+        ex2.projects.insert("k:|森林防火无人机保障车采购项目".to_string());
+        ex2.projects.insert("n:森林防火无人机保障车采购项目".to_string());
+        assert!(ex2.hits_key_str("k:|森林防火无人机保障车采购项目"));
+        assert!(ex2.hits_key_str("k:石台县林业局|森林防火无人机保障车采购项目"),
+            "n: 别名键要兜住「采购人回填后换键」的同一个项目");
+
+        // ④ from_state 必须原样带上两套字段（读侧口径与写侧一致）
+        let mut st = crate::intel::IntelState::default();
+        st.excluded_projects.insert(card.key.clone());
+        st.excluded_urls.insert(card.key.clone(), ["https://a.example/x".to_string()].into_iter().collect());
+        let from = IntelExclusions::from_state(&st);
+        assert!(from.hits_group(&card));
+        assert!(from.hits_record("fp:1", "https://a.example/x"));
+    }
 
     fn tmp_store(tag: &str) -> Store {
         let dir = std::env::temp_dir().join(format!("wb-payload-{}-{}", tag, std::process::id()));

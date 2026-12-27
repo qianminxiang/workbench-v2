@@ -293,14 +293,14 @@ mod tests {
     #[test]
     fn cleans_only_target_source_with_backup_and_ledger() {
         let store = tmp_store("basic");
-        // suzhou_ah（误抓源）两条 + chuzhou 一条 + 跨源共用项目键一条（pjwnc 与 suzhou_ah 同键）
+        // suzhou_ah（误抓源）两条 + chuzhou 一条 + 跨源共用项目键一条（gov_chuzhou 与 suzhou_ah 同键）
         persist_fetch(&store, &[item("suzhou_ah", "苏州某无人机项目A", "2026-11-01")], None).unwrap();
         persist_fetch(&store, &[item("suzhou_ah", "苏州某无人机项目B", "2026-11-02")], None).unwrap();
         persist_fetch(&store, &[item("chuzhou", "滁州某无人机项目", "2026-11-03")], None).unwrap();
-        // 跨源同项目：pjwnc 的公告与 suzhou_ah 一条公告同编号（L3 code: 相同项目键）。
+        // 跨源同项目：gov_chuzhou 的公告与 suzhou_ah 一条公告同编号（L3 code: 相同项目键）。
         // 注意标题必须与 A/B 都不同——同标题同日期会被 L2 指纹拦下并入，
         // suzhou_ah 就凑不出 3 条 current 行（首轮红正是这个原因）。
-        let mut shared = item("pjwnc", "跨源同编号公告", "2026-11-04");
+        let mut shared = item("gov_chuzhou", "跨源同编号公告", "2026-11-04");
         shared.native_code = Some("X-Shared-001".into());
         let mut sz_c = item("suzhou_ah", "苏州某无人机项目C", "2026-11-01");
         sz_c.native_code = Some("X-Shared-001".into());
@@ -324,7 +324,7 @@ mod tests {
         // 该源行清零，其他源不动
         assert_eq!(count(&store, "SELECT COUNT(*) FROM ext_record WHERE source_id = ?1", "suzhou_ah"), 0);
         assert_eq!(count(&store, "SELECT COUNT(*) FROM ext_record WHERE source_id = ?1", "chuzhou"), 1);
-        assert_eq!(count(&store, "SELECT COUNT(*) FROM ext_record WHERE source_id = ?1", "pjwnc"), 1);
+        assert_eq!(count(&store, "SELECT COUNT(*) FROM ext_record WHERE source_id = ?1", "gov_chuzhou"), 1);
 
         // 备份与账本真实存在且内容可读
         let dir = store.layout.backups_dir().join("clean");
@@ -365,10 +365,10 @@ mod tests {
         let mut solo = item("suzhou_ah", "苏州独占项目公告", "2026-11-05");
         solo.native_code = Some("X-Only-001".into());
         persist_fetch(&store, &[solo], None).unwrap();
-        // 项目键 code:xshared 由 suzhou_ah 与 pjwnc 共同支撑 ⇒ 线索保留
+        // 项目键 code:xshared 由 suzhou_ah 与 gov_chuzhou 共同支撑 ⇒ 线索保留
         let mut sz = item("suzhou_ah", "苏州共享项目公告", "2026-11-05");
         sz.native_code = Some("X-Shared-B".into());
-        let mut pj = item("pjwnc", "普农共享项目公告", "2026-11-06");
+        let mut pj = item("gov_chuzhou", "普农共享项目公告", "2026-11-06");
         pj.native_code = Some("X-Shared-B".into());
         persist_fetch(&store, &[sz, pj], None).unwrap();
 

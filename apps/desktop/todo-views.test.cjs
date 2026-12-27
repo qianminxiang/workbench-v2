@@ -102,10 +102,11 @@ test("W5 generate_todo → work_item 落库（arch §4.1）：INSERT OR IGNORE +
 
 test("W5 状态值口径：入库 status='待启动'（from_zh 认的全量中文，非「未启」缩写）", () => {
   const r = read(RS);
-  assert.ok(/0, '待启动', NULL, \?5, \?6,/.test(r), "落库 status 必须是「待启动」");
+  // v3.5.21：priority 成为 ?4（原来 ?5 起），状态字面量不变
+  assert.ok(/0, '待启动', NULL, \?6, \?7,/.test(r), "落库 status 必须是「待启动」");
   assert.ok(!/0, '未启',/.test(r), "「未启」是前端 chip 缩写，入库非法");
   const l = read(LIB);
-  assert.ok(/0, '待启动', NULL, \?5, \?6,/.test(l), "todo_create 入库 status 必须是「待启动」");
+  assert.ok(/0, '待启动', NULL, \?5, \?6,/.test(l), "todo_create 入库 status 必须是「待启动」");  // 人工新建路径占位符未变
 });
 
 test("W5 历史回填（arch §4.1）：按 todo_json 重放、幂等可重跑、不改写存量行", () => {

@@ -19,7 +19,10 @@ use rusqlite::{params, Connection, OpenFlags};
 /// 构建时嵌入的目标 schema 版本（架构 §4.8）。
 /// v3.4.0 由 6 递增到 7（新增 `0007_project_track`）。回滚到 v3.3.1 时旧程序会
 /// 以 `SchemaTooNew` 拒绝打开已升到 v7 的库，故回滚必须同时还原迁移前的 L2 备份（架构 §5.3）。
-pub const TARGET_SCHEMA_VERSION: i64 = 7;
+/// v3.5.7 由 8 递增到 9（新增 `0009_note_people`：过程记录增加「对接人/参与人」列）。
+/// 回滚到 v3.5.6 时旧程序会以 `SchemaTooNew` 拒绝打开已升到 v9 的库，
+/// 故回滚必须同时还原迁移前的 L2 备份（架构 §5.3）。
+pub const TARGET_SCHEMA_VERSION: i64 = 9;
 
 /// L1 写前快照保留份数。
 pub const L1_KEEP: usize = 20;
@@ -646,6 +649,41 @@ INSERT OR IGNORE INTO domain_board (code, zh_name, sheet_name)
 VALUES ('prj', '项目跟踪', '项目跟踪');
 "#;
 
+/// 0008（v3.5.4 手动项目转跟踪）：项目级排除登记表。
+///
+/// 只增不改：0001–0007 的脚本文本一字未动（校验和不变，老库照常通过）。
+/// 本表把「标记无关」从 `intel_state.json` 里的裸键集合升级为**带来源判别位、
+/// 可审计、可恢复、可查询**的记录：
+///   · `source_type` 判别位：`manual` = 手动建档项目 / `announcement` = 公告聚合项目。
+///     两个取值都不是空串——禁止用「目标键为空」当哨兵值（写入侧对空键直接拒绝）。
+///   · 审计四要素：操作人 `actor` / 时间 `created_at` / 项目键 `project_key` / 原因 `reason`。
+///   · 恢复不删行：只写 `restored_at` / `restore_actor` / `restore_reason`，历史可查。
+const SCHEMA_V8: &str = r#"
+CREATE TABLE IF NOT EXISTS project_exclusion (
+    id             TEXT PRIMARY KEY,
+    project_key    TEXT NOT NULL,
+    source_type    TEXT NOT NULL CHECK (source_type IN ('manual','announcement')),
+    reason         TEXT NOT NULL,
+    actor          TEXT NOT NULL,
+    created_at     TEXT NOT NULL,
+    restored_at    TEXT,
+    restore_actor  TEXT,
+    restore_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_pexcl_key    ON project_exclusion(project_key);
+CREATE INDEX IF NOT EXISTS idx_pexcl_active ON project_exclusion(restored_at);
+"#;
+
+/// 0009：过程记录增加「对接人 / 参与人」列（用户 2026-12-17 反馈：能记日期、内容、
+/// 附件，却没有地方记「这件事见了哪些人」）。
+///
+/// 单独一列而不是塞进 `place` 或正文：地点与对接人是两个事实，正文里的自由文本
+/// 无法稳定检索。`ALTER TABLE ... ADD COLUMN` 无 `IF NOT EXISTS` 语法，由迁移版本
+/// 号保证只执行一次（老库 v9 以下跑一次，新库建表后跑一次）。
+const SCHEMA_V9: &str = r#"
+ALTER TABLE project_note ADD COLUMN people TEXT;
+"#;
+
 /// 迁移清单。**已发布的脚本永不修改**（架构 §4.8-5）。
 pub fn migrations() -> Vec<Migration> {
     vec![
@@ -656,6 +694,8 @@ pub fn migrations() -> Vec<Migration> {
         Migration { version: 5, name: "0005_collab_f5", sql: SCHEMA_V5 },
         Migration { version: 6, name: "0006_intel_manual", sql: SCHEMA_V6 },
         Migration { version: 7, name: "0007_project_track", sql: SCHEMA_V7 },
+        Migration { version: 8, name: "0008_project_exclusion", sql: SCHEMA_V8 },
+        Migration { version: 9, name: "0009_note_people", sql: SCHEMA_V9 },
     ]
 }
 

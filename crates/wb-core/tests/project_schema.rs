@@ -104,19 +104,77 @@ fn work_item_gains_project_id_and_prj_board_placeholder() {
     assert_eq!(zh, "项目跟踪");
 }
 
-/// 已发布脚本永不修改：0001–0006 的表集合与关键列必须与 v3.3.1 一致。
+/// v9：过程记录补「对接人 / 参与人」列（只追加列，既有列一个不动）。
+#[test]
+fn v9_adds_people_column_to_project_note() {
+    let store = tmp_store("people");
+    let conn = store.conn();
+
+    let n: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('project_note') WHERE name='people'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1, "0009 应给 project_note 补 people 列");
+
+    // 既有列一个不少（追加列不得顺带重建表）
+    for c in [
+        "id",
+        "project_id",
+        "work_item_id",
+        "occurred_at",
+        "title",
+        "body",
+        "place",
+        "kind",
+        "attachment_count",
+        "created_at",
+        "updated_at",
+        "updated_by",
+    ] {
+        let m: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('project_note') WHERE name=?1",
+                params![c],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(m, 1, "既有列 project_note.{c} 不应被删或改名");
+    }
+
+    // 迁移历史里 0009 记成功
+    let ok: String = conn
+        .query_row("SELECT result FROM schema_migration WHERE version=9", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ok, "success");
+}
+
+/// 已发布脚本永不修改：0001–0006 的表集合与关键列必须与 v3.3.1 一致，
+/// 之后的每个版本只能是**追加**（v7 项目跟踪、v8 排除名单、v9 过程记录对接人）。
 #[test]
 fn published_scripts_left_untouched() {
     let store = tmp_store("frozen");
     let conn = store.conn();
 
-    // migration 清单只增不改：v1..v6 的 name 一字不变，v7 只是追加
+    // migration 清单只增不改：版本号连续不跳号、名字唯一，前 7 个与冻结时一字不变
     let ms = migrations();
-    assert_eq!(ms.len(), 7);
+    assert_eq!(
+        ms.len(),
+        TARGET_SCHEMA_VERSION as usize,
+        "迁移数量应与目标版本号一致（只增不改，不删不跳）"
+    );
+    let versions: Vec<i64> = ms.iter().map(|m| m.version).collect();
+    assert_eq!(
+        versions,
+        (1..=TARGET_SCHEMA_VERSION).collect::<Vec<i64>>(),
+        "版本号必须是 1..=TARGET 的连续序列"
+    );
     let names: Vec<&str> = ms.iter().map(|m| m.name).collect();
     assert_eq!(
-        names,
-        vec![
+        &names[..7],
+        &[
             "0001_init",
             "0002_sync_offline",
             "0003_intel_leads",
@@ -124,7 +182,8 @@ fn published_scripts_left_untouched() {
             "0005_collab_f5",
             "0006_intel_manual",
             "0007_project_track",
-        ]
+        ],
+        "已发布脚本名不得改动，新版本只能往后追加"
     );
 
     // 既有表还在（迁移不删表）
@@ -198,9 +257,9 @@ fn upgrade_from_v6_takes_full_backup_first() {
         .unwrap();
     }
 
-    // 升级：Store::open 会跑 0007，且因为 from>0 先落 L2 备份
+    // 升级：Store::open 会把 v6 老库补齐到当前目标版本，且因为 from>0 先落 L2 备份
     let store = Store::open(&dir).expect("upgrade");
-    assert_eq!(store.schema_version(), 7);
+    assert_eq!(store.schema_version(), TARGET_SCHEMA_VERSION);
 
     // L2 备份真生成，且 integrity 为 ok（备份是回滚的唯一依赖）
     let l2 = store.layout.backups_dir().join("l2");
@@ -346,9 +405,9 @@ fn migration_failure_leaves_db_at_old_version() {
         .unwrap();
     }
 
-    // current_version 只看 result='success'，所以仍读到 6 → 会重试 0007
+    // current_version 只看 result='success'，所以仍读到 6 → 会重试 0007 并继续补齐 8、9
     let store = Store::open(&dir).expect("重试同一脚本应当成功（脚本本身是幂等的）");
-    assert_eq!(store.schema_version(), 7);
+    assert_eq!(store.schema_version(), TARGET_SCHEMA_VERSION);
 }
 
 /// SchemaTooNew：库版本高于程序时拒绝打开（v3.3.1 回滚分支的保护）。

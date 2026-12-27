@@ -308,6 +308,13 @@ test("不编造后端接口：只用已存在的 tauri 命令名", () => {
     "intel_projects_get", "intel_project_get", "intel_leads_get", "intel_lead_act", "intel_set_verdict",
     "manual_project_create", "manual_project_list", "manual_project_links",
     "manual_project_merge", "manual_project_ignore", "manual_project_reopen", "project_create",
+    // v3.5.4（手动转跟踪 / 项目级排除 / 过程 PNG）：均已 #[tauri::command] 定义并在
+    // generate_handler! 注册（见 lib.rs 2393–2399 与下一条注册存在性守卫）。
+    "project_create_from_manual", "manual_track_list", "project_exclusion_record",
+    // v3.5.21：卡片直转跟踪 / 卡片直转待办（同批复核）
+    "project_create_from_card",
+    "project_exclusion_restore", "project_exclusion_list", "project_export_png",
+    "project_attachment_data",
   ];
   const unknown = CMD.filter((c) => !ALLOWED.includes(c));
   assert.deepStrictEqual(unknown, [],
@@ -476,4 +483,132 @@ test("六段码跨轨一致：界面别名表覆盖 intel_segment 全部码值",
   const missing = backendCodes.filter((c) => !new RegExp(`${c}:\\s*"`).test(mod));
   assert.equal(missing.length, 0,
     `界面别名表缺少后端码值（切到六段 payload 后这些段会被判成阶段未知）：${missing.join("、")}`);
+});
+
+// ── 20. v3.5.19：标记无关必须「当轮消失」且「二次抓取不再显示」 ─────────────
+// 用户原话（2026-12-19）：「标记无关后，这条从显示里直接移除，不再显示，二次抓取到也不再显示」。
+// 截图现场症状：toast 显示「标记无关: 成功 1 条」，而那张卡还在屏幕上——原因是老代码只写
+// 条目判定位、既不重载也不重渲染；且排除键用的是**引擎键前缀**（split_project_key），
+// 与用户眼前的卡片身份（聚合键 k:<采购人>|<项目名>）不是同一个东西，二次抓取换键就复活。
+// 本节把修法的三件事钉死，任何一件被删都会让用户重新看到「点了没反应 / 过两天又回来」。
+test("v3.5.19 标记无关：卡片级登记 + 当轮重载重渲染 + 失败不移除", () => {
+  const mod = fs.readFileSync(MOD, "utf8");
+  const i = mod.indexOf('verdict === "excluded"');
+  assert.ok(i > 0, "intel-projects.js 里应有 excluded 分支（v3.5.19 修法的入口）");
+  // 取分支体（从 excluded 判定到分支末尾的 rerender(); return;），只在分支体内做断言，
+  // 避免被同文件的非排除分支（转待办/转跟踪）误满足。
+  const endMark = "rerender();\n        return;";
+  const endIdx = mod.indexOf(endMark, i);
+  assert.ok(endIdx > i, "找不到 excluded 分支的收尾（rerender(); return;），上下文已漂移");
+  const body = mod.slice(i, endIdx + endMark.length);
+
+  // ① 收集公告 URL 时必须同时带上转载副本 alias_urls：只记主 URL 时，
+  //    「同一公告的转载版」会被当成新公告重抓进来。
+  assert.ok(/pushUrl\(n\.url\)/.test(body), "excluded 分支应从每条公告取 n.url");
+  assert.ok(/n\.alias_urls/.test(body), "excluded 分支应把 alias_urls（转载副本）一并登记");
+  const dedup = /!urls\.includes\(t\)/.test(body);
+  assert.ok(dedup, "URL 去重必须按值去重（否则同一 URL 会重复写库）");
+
+  // ② 卡片级登记：project_key 必须是界面卡片身份 sel.project_key（聚合键），不是引擎键；
+  //    且 sourceType/urls 两个参数都不能省 —— 少了 urls，「同公告换键重抓」这条腿就断了。
+  assert.ok(/invoke\("project_exclusion_record"/.test(body), "excluded 分支必须调 project_exclusion_record 落卡片级排除");
+  assert.ok(/projectKey:\s*cardKey/.test(body), "登记时 projectKey 必须走 cardKey");
+  assert.ok(/sel\.agg_key \|\| sel\.project_key/.test(body), "cardKey 必须优先取聚合键 sel.agg_key（project_key 只是引擎键别名，换键就复活）");
+  assert.ok(/sourceType:\s*"announcement"/.test(body), "登记必须标注 sourceType=announcement（审计口径）");
+  assert.ok(/urls,/.test(body), "登记必须把公告 URL 集合传给后端");
+  assert.ok(!/projectKey:\s*IP\.itemKeyOf/.test(body), "projectKey 不得误用条目引擎键（换键就会复活）");
+
+  // ③ 当轮重载 + 重渲染：清空选中 → await IP.load() → setFlash(ok) → rerender()。
+  //    顺序也钉住：先清选中再重载，否则重载会把刚排掉的卡又选中回来。
+  const selIdx = body.indexOf('IP.state.selected = ""');
+  const loadIdx = body.indexOf("await IP.load()");
+  const renderIdx = body.indexOf("rerender()");
+  assert.ok(selIdx > 0, "excluded 分支必须清空 IP.state.selected");
+  assert.ok(loadIdx > selIdx, "必须先清空选中、再 await IP.load() 重载");
+  assert.ok(renderIdx > loadIdx, "重载后必须 rerender() 才会真的从屏幕上消失");
+  assert.ok(/setFlash\("ok",\s*`已标记无关并从列表移除/.test(body), "成功提示要说清「已移除 + 以后不再显示」");
+  assert.ok(/排除项/.test(body), "成功提示要给出恢复入口（排除项）");
+
+  // ④ 登记失败时不得假装移除：必须恢复按钮、给出 err、并且 return（不往下走重载渲染）。
+  const catchIdx = body.indexOf("catch (e)");
+  const tail = body.slice(catchIdx);
+  assert.ok(catchIdx > 0, "登记调用必须有 catch，失败要如实报告");
+  assert.ok(/b\.disabled = false/.test(tail), "登记失败要恢复按钮可点");
+  assert.ok(/setFlash\("err"/.test(tail), "登记失败要给出 err 提示");
+  assert.ok(/本次不会从列表移除/.test(tail), "登记失败要明确「本次不会移除」，不能让用户以为已生效");
+  assert.ok(/return;/.test(tail.split("IP.state.selected")[0]), "登记失败必须 return，不得继续执行移除流程");
+});
+
+test("v3.5.19 后端：读取侧按聚合键与公告 URL 双层剔除，且剔除先于同签名合并", () => {
+  const payPath = path.join(__dirname, "..", "..", "crates", "wb-core", "src", "intel_payload.rs");
+  const intelPath = path.join(__dirname, "..", "..", "crates", "wb-core", "src", "intel.rs");
+  const libPath = path.join(__dirname, "..", "src-tauri", "src", "lib.rs");
+  // 裁剪树里没有 crates 时明确 skip（不假绿）
+  if (!fs.existsSync(payPath) || !fs.existsSync(intelPath)) {
+    console.log("# 跳过：裁剪树里没有 crates/wb-core，本断言在后端同仓时生效");
+    return;
+  }
+  const pay = fs.readFileSync(payPath, "utf8");
+  const intel = fs.readFileSync(intelPath, "utf8");
+  const lib = fs.existsSync(libPath) ? fs.readFileSync(libPath, "utf8") : "";
+
+  // (a) 两层判据都要在：聚合键命中（同项目后续新公告）与 URL 命中（同公告换键重抓）
+  assert.ok(/fn hits_record/.test(pay) && /fn hits_group/.test(pay), "IntelExclusions 必须同时提供记录级与聚合级判据");
+  assert.ok(/any_url\(\)/.test(pay), "URL 判据必须扫全表（含转载副本）");
+  assert.ok(/n:\{\}/.test(pay) || /format!\("n:\{\}"/.test(pay), "采购人缺失的卡片必须用 n:<项目名> 键兜住");
+
+  // (b) 列表载荷：分组 retain 必须发生在 merge_identical_sig_groups 之前。
+  //    放在之后的话，被排除卡名下的公告可能先被并进别的卡，换壳复活。
+  // 注意：必须找**调用点**而不是定义点——`fn merge_identical_sig_groups(` 在文件靠前的
+  // 定义区，用 indexOf 取定义会得到「合并早于剔除」的假红（v3.5.19 实测踩到）。
+  const retainIdx = pay.indexOf("groups.retain");
+  const mergeIdx = pay.indexOf("merge_identical_sig_groups(&mut groups);", retainIdx);
+  assert.ok(retainIdx > 0, "project_list_payload 必须在分组后按排除表剔除整卡");
+  assert.ok(mergeIdx > 0, "找不到 merge_identical_sig_groups 调用，上下文已漂移");
+  assert.ok(retainIdx < mergeIdx, "剔除必须先于同签名合并，否则被排除的公告会换壳进别的卡");
+
+  // (c) 详情载荷也要过滤（否则从「排除项」以外的入口仍能看到已排除公告）
+  const detStart = pay.indexOf("fn project_detail_payload");
+  assert.ok(detStart > 0, "找不到 project_detail_payload，上下文已漂移");
+  const nextFn = pay.indexOf("\nfn ", detStart + 5);
+  const detBody = pay.slice(detStart, nextFn > 0 ? nextFn : detStart + 2000);
+  assert.ok(/hits_key_str/.test(detBody), "详情载荷必须按字符串聚合键剔除整卡（含 n: 名称别名）");
+  assert.ok(/hits_record/.test(detBody), "详情载荷必须按公告 URL 过滤，否则换键重抓的公告仍能点开");
+
+  // (d) 合并入库侧：merge_items 走 is_suppressed（旧 is_excluded_project 已退役）
+  assert.ok(/fn is_suppressed/.test(intel), "intel.rs 必须提供 is_suppressed");
+  assert.ok(/fn exclude_card/.test(intel), "intel.rs 必须提供 exclude_card（写卡片级排除 + 拉低已有条目）");
+  assert.ok(/excluded_urls/.test(intel), "IntelState 必须有 excluded_urls 持久化字段");
+  assert.ok(/is_suppressed\(state, &it\.key/.test(intel), "merge_items 必须用 is_suppressed 挡二次抓取");
+
+  // (e) 恢复路径必须把三层一起解开（项目 + n: 别名 + URL 集合），否则「恢复」只恢复一半
+  if (lib) {
+    assert.ok(/excluded_urls\.remove/.test(lib), "project_exclusion_restore 必须清掉 URL 集合");
+    assert.ok(/n:\{/.test(lib) || /n:/ .test(lib), "project_exclusion_restore 必须一并解开 n:<项目名> 别名键");
+    assert.ok(/fn exclude_card/.test(lib) || /exclude_card\(/.test(lib), "登记入口必须调 exclude_card（而不是只写 excluded_projects）");
+    assert.ok(/IntelExclusions::from_state/.test(lib), "所有读取入口必须用同一份排除表（口径一致）");
+    assert.ok(/hits_record\(&l\.dedup_key/.test(lib), "线索池也必须按同一排除表过滤，否则项目删了线索还在");
+  }
+});
+
+// ── 21. v3.5.20：左栏「排队」必须真的改变排列（不是点了不动的装饰）──────────────
+// 用户原话（2026-12-19）：「这个排队按钮没有任何作用，可以按时间和未手动确认方式调整项目排列顺序」。
+// 判据：① 控件存在且是 select（有可选项，不是死按钮）；② 三档口径齐全；
+//      ③ 排序实现按「时间」与「未确认条数」两把尺子；④ 切档后回第 1 页再重渲染；
+//      ⑤ 列表入口真的把排序用上了（否则函数写了没人调，等于没做）。
+test("v3.5.20 排队：三档排列口径 + 切档回第 1 页 + 列表真的用上排序", () => {
+  const mod = fs.readFileSync(MOD, "utf8");
+  assert.ok(/id="ip-sort"/.test(mod), "左栏必须存在「排队」控件（id=ip-sort）");
+  assert.ok(/<select[\s\S]{0,400}id="ip-sort"/.test(mod), "排队控件必须是下拉（三档可选），不能是点了没反应的按钮");
+  assert.ok(/排队：默认/.test(mod) && /排队：按时间/.test(mod) && /排队：按未确认/.test(mod),
+    "三档口径（默认 / 按时间 / 按未确认）必须都在");
+  assert.ok(/IP\.sortList = function sortList/.test(mod), "必须有排序实现 IP.sortList");
+  assert.ok(/pending_confirm_count/.test(mod), "「按未确认」必须按 pending_confirm_count（阶段待确认条数）排");
+  assert.ok(/latest_announcement_at/.test(mod), "「按时间」必须按最新公告时间排");
+  // 列表入口真的用上：`const list = ... IP.sortList(filtered, s.sort)`
+  assert.ok(/const list = IP\.sortList\(filtered, s\.sort\)/.test(mod),
+    "列表必须真的走排序（写了函数不调用等于没做）");
+  // 切档必须回第 1 页：停在第 3 页时改口径会看起来「点了没反应」
+  assert.ok(/IP\.state\.sort = e\.target\.value[\s\S]{0,200}IP\.state\.page = 1[\s\S]{0,80}rerender\(\)/.test(mod),
+    "切档后必须先把页码置 1 再重渲染");
 });

@@ -167,6 +167,42 @@
     </section>`;
   }
 
+  /** 内容段（v3.5.21）：情报卡转来的待办把「项目本身」写进 `ext.intel_card`——用户要的
+   *  「在待办内容里显示」就是这一段：采购人 / 地区 / 预算 / 当前阶段 / 公告逐条带原文链接。
+   *  人工新建的待办没有这个键，整段不出现（绝不编造内容）。 */
+  function contentHtml(t) {
+    const c = t.ext && t.ext.intel_card ? t.ext.intel_card : null;
+    if (!c) return "";
+    const nodes = Array.isArray(c.nodes) ? c.nodes : [];
+    const row = (k, v) => (String(v == null ? "" : v).trim()
+      ? `<dt>${esc(k)}</dt><dd>${esc(String(v).trim())}</dd>` : "");
+    const link = String(c.url || "").trim();
+    const hit = Array.isArray(c.hit_words) ? c.hit_words.filter(Boolean) : [];
+    const nodeHtml = nodes.length
+      ? `<ol class="td-c-nodes">${nodes.map((n) => {
+        const d = String(n.date || "").trim();
+        const s = String(n.stage || "").trim();
+        const u = String(n.url || "").trim();
+        const title = String(n.title || "").trim() || "（无标题）";
+        const head = [d, s].filter(Boolean).join(" · ");
+        const t2 = u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(title)}</a>` : esc(title);
+        return `<li>${head ? `<span class="td-c-date">${esc(head)}</span>` : ""}${t2}</li>`;
+      }).join("")}</ol>`
+      : `<div class="td-c-empty">该项目暂无公告条目（内容只带项目与阶段）。</div>`;
+    return `<section class="td-content">
+      <div class="td-c-head">内容<span class="td-c-src">${esc(String(c.source || "").trim())}</span></div>
+      ${String(c.origin_note || "").trim() ? `<div class="td-c-note">${esc(c.origin_note)}</div>` : ""}
+      <dl class="td-kv td-c-kv">
+        ${row("项目", c.title)}${row("采购人", c.org)}${row("地区", c.area)}${row("预算", c.budget)}
+        ${row("当前阶段", c.stage)}${row("最新公告", c.latest_date)}
+        ${row("命中词", hit.join("、"))}
+        ${link ? `<dt>原文</dt><dd><a href="${esc(link)}" target="_blank" rel="noopener">打开最新公告</a></dd>` : ""}
+      </dl>
+      <div class="td-c-sub">公告 ${nodes.length} 条</div>
+      ${nodeHtml}
+    </section>`;
+  }
+
   // ── 详情二级页（§2.1：返回条 + 标题行 + 内容三段式） ─────────────────────
   function detailView() {
     const t = st.detailData;
@@ -189,6 +225,7 @@
             : t.projectId ? `<span class="td-dead">原项目已不存在</span>` : "—"}</dd>
           <dt>来源</dt><dd>${t.ext && t.ext.v34_source ? esc(SRC_ZH[t.ext.v34_source] || t.ext.v34_source) : "人工新建"}</dd>
         </dl>
+        ${contentHtml(t)}
         ${isClosed(t) ? "" : `<button class="btn" id="td-close">标记闭环</button>`}
       </div>
     </section>`;

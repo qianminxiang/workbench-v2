@@ -62,6 +62,14 @@ pub mod keys {
     pub const SFX_SAMPLE: &str = "sfx_sample";
     /// 音效音量档位（v2.2.4，规范第六节①两档）："quiet"（安静）/ "standard"（标准，默认）。
     pub const SFX_VOLUME: &str = "sfx_volume";
+    // ── A16（2026-12-16 需求 8）：晨报通知的两道开关 ──
+    // 仍是同一张 sync_state 键值表，老库无需迁移（缺少这两个键时按默认值解释）。
+    /// 晨报通知总开关："1"（开，缺省）/ "0"（关）——关掉后一条晨报通知都不弹，
+    /// 晨报数据仍在应用内展示。
+    pub const BRIEF_NOTIFY: &str = "brief_notify";
+    /// 「应用未运行 → 事后补发」路径："1" / "0"。**缺省 0（关）**——
+    /// 用户 2026-12-16 拍板：应用没运行时不再事后补弹「晨报（补发）」。
+    pub const BRIEF_LATE_RESEND: &str = "brief_late_resend";
 }
 
 // ───────────────────────────── 传输层契约 ─────────────────────────────

@@ -77,13 +77,22 @@ test("错误态（ch3 逐字）：读取本地数据失败 + 错误码 + 重试 
   assert.ok(iErr >= 0 && iEmpty >= 0 && iErr < iEmpty, "错误态分支必须在空态分支之前");
 });
 
-test("筛选条（§3.1）：状态+地区+关键词，不含板块维度", () => {
+test("v3.5.18 原「列表」子视图退役（2026-12-19 用户「原列表内容取消」）：入口删除、只清入口不清数据", () => {
   const v = read(PV);
-  assert.ok(/data-f="stage"/.test(v), "缺状态筛选");
-  assert.ok(/data-f="area"/.test(v), "缺地区筛选");
-  assert.ok(/data-f="kw"/.test(v), "缺关键词筛选");
-  const bar = v.slice(v.indexOf("function filterBar"), v.indexOf("function filtered"));
-  assert.ok(!/板块|board/i.test(bar), "筛选条不得再含板块维度（6 板块口径已退役）");
+  // 入口：分段控件不再有 list 页签，subBody 不再有 list 分支
+  assert.ok(!v.includes('seg("list", "列表")'), "分段控件仍挂着原「列表」页签");
+  assert.ok(!v.includes('st.sub === "list"'), "subBody 仍有原「列表」分支");
+  // 只服务该页签的视图函数与通用监听一并下掉，不留不可达的死入口
+  assert.ok(!v.includes("function filterBar"), "筛选条函数仍在（原列表页签已取消）");
+  assert.ok(!v.includes("function filtered"), "过滤函数仍在（原列表页签已取消）");
+  assert.ok(!v.includes("function rows()"), "项目行渲染函数仍在（原列表页签已取消）");
+  assert.ok(!/st\\.filter[.\\[]/.test(v) && !v.includes("filter: {"), "筛选状态仍在（已无消费方；注意 list.filter 是数组方法，不能按子串判）");
+  assert.ok(!/\$all\(".pv-row"\)/.test(v), "项目行事件绑定仍在（已无渲染方）");
+  assert.ok(!/\$all\(".pv-count"\)/.test(v), "记录数徽标事件绑定仍在（已无渲染方）");
+  // 只清入口不清数据：项目清单读取与状态必须保留（列表页签的项目选择要用）
+  assert.ok(/invoke\("project_list"/.test(v), "project_list 数据读取不得随 UI 入口一起删掉");
+  assert.ok(v.includes("st.projects"), "项目清单状态仍在（列表页签的项目选择要用）");
+  assert.ok(v.includes("只清入口"), "退役处缺少「只清入口不清数据」说明");
 });
 
 test("弹层容量与校验（§5.1）：图片≤9、附件≤5、正文≤500、失焦显红字", () => {
@@ -115,7 +124,9 @@ test("Stage serde 契约：展示用小写码、提交 draft.stage 用 PascalCas
 test("浮层拆层：Esc 逐层退、切走视图时 PV.sync 全拆", () => {
   const v = read(PV);
   assert.ok(/key !== "Escape"/.test(v), "缺 Esc 处理");
-  assert.ok(/PV\.sync = function sync\(view\)\s*\{\s*if \(view !== "project"\) closeAllOverlays\(\);/.test(v), "PV.sync 必须在切走时拆浮层");
+  // v3.5.15：切走仍要全拆，但同视图时要继续同步照片尺寸（所以拆完直接 return）
+  assert.ok(/PV\.sync = function sync\(view\)\s*\{\s*if \(view !== "project"\) \{ closeAllOverlays\(\); return; \}\s*syncShots\(\);/.test(v),
+    "PV.sync 必须在切走时拆浮层、同视图时同步照片尺寸");
   assert.ok(/\$all\("\.pv-drawer-mask"\)\.forEach\(\(m\) => m\.remove\(\)\)/.test(v), "重复开抽屉必须先清旧浮层");
 });
 
@@ -137,7 +148,7 @@ test("附件缩略：相对路径必须经 data_dir_path 拼 absolute（asset �
   const v = read(PV);
   const l = read(LIB);
   assert.ok(/data_dir_path/.test(l), "lib.rs 缺 data_dir_path 命令");
-  assert.ok(/data_dir_path,\s*\n?\s*\]\)/.test(l), "invoke_handler 未注册 data_dir_path");
+  assert.ok(/generate_handler!\[[\s\S]*\bdata_dir_path,/.test(l), "invoke_handler 未注册 data_dir_path");
   assert.ok(/attSrc\(a, dataDirCache\)/.test(v), "缩略渲染必须走 attSrc 绝对路径");
   assert.ok(!/fileSrc\(a\.storage_path\)/.test(v), "不得把相对 storage_path 直接送 convertFileSrc");
 });
@@ -186,7 +197,7 @@ test("W4 约束 C（§7.3 全篇无甘特）：河流纵向，无横向甘特条
   assert.ok(!/linear-gradient\(90deg/.test(riverCss), "河流区块出现横向渐变条（甘特条形态）");
 });
 
-test("W4 空态逐字（§5.3/§6.1）：河流未起三步引导 / 河流等待第一笔动作 / 时间线还没有记录", () => {
+test("W4 空态逐字（§5.3/§6.1）：河流未起三步引导 / 河流等待第一笔动作 / 列表还没有记录（v3.5.18 改名）", () => {
   const v = read(PV);
   assert.ok(v.includes("河流未起"), "缺「河流未起」空态标题");
   assert.ok(v.includes("给项目一个名字、阶段与计划日期"), "三步引导 01 文案被改动");
@@ -196,7 +207,8 @@ test("W4 空态逐字（§5.3/§6.1）：河流未起三步引导 / 河流等待
   assert.ok(v.includes("打开跟踪记过程"), "缺「打开跟踪记过程」按钮");
   assert.ok(v.includes("再建一条跟踪"), "缺「再建一条跟踪」按钮");
   assert.ok(v.includes("每一次保存的过程记录，都会成为河上的一张卡片；没有照片就不显示照片位。"), "缺空态尾注");
-  assert.ok(v.includes("时间线还没有记录"), "缺「时间线还没有记录」空态");
+  assert.ok(v.includes("列表还没有记录"), "缺「列表还没有记录」空态（v3.5.18 页签改名）");
+  assert.ok(!v.includes("时间线还没有记录"), "旧页签名「时间线」仍残留在空态里");
   // 「有任务无记录」态不得显示空月份节点
   const wait = v.slice(v.indexOf("function riverWaitCard"), v.indexOf("function riverStream"));
   assert.ok(!/rv-month|rv-node/.test(wait), "等待态不得渲染空月份节点");
@@ -226,40 +238,51 @@ test("W4 动作卡六要素（§5.3）：日期 mono 宝蓝 / 摘要 ≤2 行 / 
   assert.ok(/font-family: var\(--font-mono\)/.test(dateRule), "日期必须 mono 等宽");
   assert.ok(/color: var\(--brand-text\)/.test(dateRule), "日期必须宝蓝色");
   assert.ok(/\.rv-body[\s\S]{0,220}-webkit-line-clamp: 2/.test(c), "摘要必须 ≤2 行截断");
-  assert.ok(/\.rv-thumb \{ width: 58px; height: 42px;/.test(c), "缩略必须 58×42（实测口径）");
+  // v3.5.15：尺寸不再写死，改由 syncShots() 按「红框 4:3 比例 + 文字高度」写入 CSS 变量
+  assert.ok(/\.rv-shots \{ flex: 0 0 auto; display: flex; gap: 6px;/.test(c), "河流右列不是弹性两图");
+  assert.ok(/\.rv-shot \{ position: relative; display: block; width: var\(--shot-w, 76px\); height: var\(--shot-h, 57px\);/.test(c),
+    "河流照片框必须吃 --shot-w/--shot-h（首帧兜底 76×57）");
+  assert.ok(/\.rv-thumb \{ width: 100%; height: 100%;/.test(c), "缩略必须铺满照片框（不是写死像素）");
   assert.ok(v.includes("updateDrawer(el.dataset.note)"), "整卡点击必须穿透到该记录的详情（不是项目详情）");
 });
 
-test("W4 分段控件（§3.1 实测 + 12-01 拍板）：全年河流默认，四视图齐全（含「待办」页签），切换只改渲染面", () => {
+test("v3.5.18 分段控件：全年河流默认、三页签（列表＝原时间线、待办），改名不改内部 key", () => {
   const v = read(PV);
   assert.ok(/sub: "river"/.test(v), "默认子视图必须是全年河流");
   assert.ok(v.includes('seg("river", "全年河流")'), "缺子视图「全年河流」");
-  assert.ok(v.includes('seg("list", "列表")'), "缺子视图「列表」");
-  assert.ok(v.includes('seg("timeline", "时间线")'), "缺子视图「时间线」");
+  assert.ok(v.includes('seg("timeline", "列表")'), "「列表」页签必须由 timeline 承载（改名不改 key）");
+  assert.ok(!v.includes('seg("timeline", "时间线")'), "「时间线」旧显示名仍残留");
   assert.ok(v.includes('seg("todo", "待办")'), "缺「待办」页签（12-01 用户拍板：待办版块并入跟踪版块）");
   assert.ok(v.includes("function subBody()"), "缺子视图路由");
-  // 四个页签必须并列在同一条 seg 里（待办不能是独立按钮 / 另开的入口）
+  // 恰好三个页签，且顺序为 全年河流 → 列表 → 待办
   const segBar = v.slice(v.indexOf("function segBar"), v.indexOf("function riverView"));
+  const calls = segBar.match(/seg\("river"|seg\("timeline"|seg\("todo"|seg\("list"/g) || [];
+  assert.strictEqual(calls.length, 3, `分段控件应恰好三个页签（实际 ${calls.length} 个）`);
   assert.ok(
-    /seg\("river", "全年河流"\)[\s\S]{0,120}seg\("todo", "待办"\)/.test(segBar),
-    "「待办」页签必须与全年河流/列表/时间线并列在同一分段控件内",
+    /seg\("river", "全年河流"\)[\s\S]{0,120}seg\("timeline", "列表"\)[\s\S]{0,120}seg\("todo", "待办"\)/.test(segBar),
+    "三页签顺序应为 全年河流 → 列表 → 待办",
   );
+  // 显示名改了、内部 key 不改：处理器与既有 E2E 锚点（data-sub="timeline"）全靠它
+  assert.ok(segBar.includes('data-sub="${key}"'), "页签按钮没有绑定 data-sub");
   // 待办页签的正文必须交给待办模块的页签入口，并落在稳定容器里
   const sub = v.slice(v.indexOf("function subBody"), v.indexOf("const todoMissing"));
   assert.ok(sub.includes('st.sub === "todo"'), "subBody 缺待办分支");
+  assert.ok(sub.includes('st.sub === "timeline"'), "subBody 缺列表（原时间线）分支");
   assert.ok(sub.includes("__TV.viewTab()"), "待办页签必须调 todo-views 的页签入口（不能走独立版块渲染）");
   assert.ok(sub.includes('id="pv-todo-body"'), "待办页签正文缺稳定容器（页签内刷新只换这一段）");
 });
 
-test("W4 卷首语（§5.3 实测逐字）：叙述不是考核，无 KPI 墙元素，0 不入句", () => {
-  const v = read(PV);
-  assert.ok(v.includes("全年总览 · 纵向时间河流"), "缺 kicker 文案");
-  assert.ok(v.includes("把这一年的动作，按月摊开。"), "缺卷首语标题");
-  assert.ok(v.includes("河流记录了 ${rn.length} 个动作，流经 ${activeProjects} 个项目"), "缺正文句式");
-  assert.ok(v.includes("个月有动作"), "缺 meta 句式");
+// v3.5.20（2026-12-19 用户标注「框内内容删除」）：§5.3 的概览条整块下线，
+// 原 W4 守卫（逐字钉住 kicker / 标题 / 正文句 / meta）随之作废——保留下来会与用户指令打架。
+// 新口径：概览条不存在；但它的**反面约束**继续有效——不得引入考核元素，三张统计卡保留。
+test("W4→v3.5.20 概览条：已按用户要求下线，且不得以考核元素替代", () => {
+  const v = read(PV).split("\n").filter((l) => !/^\s*(\/\/|\*)/.test(l)).join("\n"); // 注释行不算实现
+  assert.ok(!v.includes("全年总览 · 纵向时间河流"), "概览条 kicker 必须删除（用户标注「框内内容删除」）");
+  assert.ok(!v.includes("把这一年的动作，按月摊开。"), "概览条标题必须删除");
+  assert.ok(!v.includes("pv-bento-lead"), "概览条容器必须删除");
   const bento = v.slice(v.indexOf("function bento"), v.indexOf("function segBar"));
   assert.ok(!/环比|达成率|目标值/.test(bento), "Bento 不得带考核元素（KPI 墙）");
-  assert.ok(/rn\.length \? `河流记录了/.test(bento), "0 动作时正文句必须整句不渲染（不写「0 次」）");
+  assert.ok(/pv-bento-card/.test(bento) && /动作数/.test(bento), "三张统计卡必须保留（删的是概览条不是统计卡）");
 });
 
 test("W4 时间线折叠（§5.2）：阈值 200，当月展开、往月折叠，折叠头「月份 · N 条」", () => {
@@ -288,4 +311,62 @@ test("W4 样式闭合：JS 里的 rv-* 类在 tokens.css 都有对应选择器",
   const used = new Set(stripped.match(/rv-[a-z0-9-]+/g) || []);
   const missing = [...used].filter((x) => !c.includes(`.${x}`));
   assert.deepEqual(missing, [], `CSS 缺选择器：${missing.join(", ")}`);
+});
+
+
+/* ════════════════════════════════════════════════════════════════════
+ * v3.5.8 守卫（2026-12-19 用户反馈「时间有填写需要修改」）
+ * 两个坑一起钉：
+ *   1) 没填时刻的记录落库是 T00:00:00Z 占位，卡片不得把它渲染成假的「00:00」；
+ *   2) 一条记录写错了必须能就地改（日期 / 时刻 / 地点 / 对接人 / 内容），
+ *      走 update 而不是再建一条，已删记录不允许被改活。
+ * ════════════════════════════════════════════════════════════════════ */
+
+test("v3.5.8 时刻占位：00:00:00 视为未填，不显示假 00:00", () => {
+  const v = read(PV);
+  assert.ok(
+    /hhmm === "00:00" && \(s\.length < 19 \|\| s\.slice\(17, 19\) === "00"\)/.test(v),
+    "timePart 必须把占位零点判成「未填时刻」，真实时刻照常显示"
+  );
+  // 河流卡片与时间线都必须走同一个 timePart，不许各自切字符串
+  const slices = (v.match(/slice\(11, 16\)/g) || []).length;
+  assert.equal(slices, 1, `时刻位只允许在 timePart 里切一次，实际 ${slices} 处`);
+});
+
+test("v3.5.8 记录可编辑：两个入口 + 走 update 不新增 + 编辑态字段齐备", () => {
+  const v = read(PV);
+  // v3.5.14：编辑入口从「每条字条一个」收到「每个展示面顶部一个 + 记录选择器」
+  assert.ok(v.includes('id="pv-river-editrec"') && v.includes('id="pv-tl-editrec"') && v.includes('id="pv-drawer-editrec"'),
+    "编辑入口必须收到顶部工具条（河流 / 时间线 / 抽屉各一个）");
+  assert.ok(/function openNotePicker\(/.test(v), "缺记录选择器（点一次入口后要能任选一条）");
+  assert.ok(!/class="pv-tl-edit"/.test(v) && !/class="rv-edit"/.test(v), "每条字条上不该再挂「编辑」按钮");
+  assert.ok(v.includes('mode: "edit"'), "缺编辑模式");
+  assert.ok(v.includes('invoke("project_note_update"'), "编辑必须走后端 project_note_update，不是再建一条");
+  // 编辑态不出现「阶段回写」下拉（回写项目阶段不属于改记录），且读取时必须容错
+  assert.ok(/editing \? "" : fieldHtml\("stage"/.test(v), "编辑态应隐藏阶段回写");
+  assert.ok(/val\("stage"\)\?\.value \|\| ""/.test(v), "编辑态没有 stage 下拉，读取必须容错");
+  // 归属项目只读：编辑不得改项目
+  assert.ok(v.includes("修改记录不改归属"), "编辑弹层必须说明归属项目不可改");
+});
+
+// ── v3.5.20：跟踪页头部三处按图删改 ─────────────────────────────────────────
+// 用户 2026-12-19 标注（图）：① 左侧说明句删除；②「记录过程」右移并改名「新增动作」；
+// ③ 概览条（全年总览 · 纵向时间河流 / 把这一年的动作，按月摊开。/ 河流记录了 N 个动作）
+// 整块删除，但其下三张统计卡（动作数 / 活跃项目 / 带照片记录）保留。
+test("v3.5.20 跟踪页：说明句与概览条下线、头部按钮右移改名", () => {
+  const pvPath = path.join(__dirname, "src", "project-views.js");
+  const pv = fs.readFileSync(pvPath, "utf8").replace(/\r\n/g, "\n")
+    .split("\n").filter((l) => !/^\s*(\/\/|\*)/.test(l)).join("\n"); // 注释里提到旧文案不算残留
+  assert.ok(!/全年河流与列表共用同一份跟踪池/.test(pv), "头部说明句必须删除");
+  assert.ok(!/pv-bento-lead/.test(pv), "概览条（pv-bento-lead）必须删除");
+  assert.ok(!/把这一年的动作，按月摊开/.test(pv), "概览条标题必须删除");
+  assert.ok(!/全年总览 · 纵向时间河流/.test(pv), "概览条 kicker 必须删除");
+  // 按钮：仍是同一入口 id（绑定不变），文案改为「新增动作」，且在标题块之后（右侧）
+  assert.ok(/id="pv-record-top">新增动作</.test(pv), "头部按钮文案必须改为「新增动作」");
+  const headIdx = pv.indexOf('<h2>跟踪</h2>');
+  const btnIdx = pv.indexOf('id="pv-record-top"');
+  assert.ok(headIdx > 0 && btnIdx > headIdx, "按钮必须在标题块之后（右移）");
+  // 统计卡必须保留（删的是概览条，不是这三张卡）
+  assert.ok(/pv-bento-card/.test(pv) && /动作数/.test(pv) && /活跃项目/.test(pv),
+    "三张统计卡（动作数 / 活跃项目 / 带照片记录）必须保留");
 });

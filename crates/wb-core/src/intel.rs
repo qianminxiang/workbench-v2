@@ -83,11 +83,7 @@ pub enum Tier {
     CityBatch2,
     /// 降级观察（铜陵：近 3 月标题 0 命中，周频观察）
     CityWeekly,
-    /// 皖北七市农业农村局「通知/公示公告」栏目（v3.5.4 新增：农场采购源）
-    ///
-    /// 与交易平台（`CityBatch*`）是**两类源**：交易平台发公开招标标讯；农业农村局发
-    /// 采购公告 / 遴选 / 成交结果等行业采购信息——不少农场采购只在本局网站发，交易平台搜不到。
-    /// 抓取走 `intel_source::fetch_gov_agri`（列表页 → 详情正文 → 采购分类）。
+    /// 地市农业农村局公示栏目（v3.5.27 七站：淮北/亳州/宿州/蚌埠/阜阳/淮南/滁州）
     GovAgri,
     /// 保留为人工/浏览器通道，不进自动调度（search.ccgp.gov.cn 裸请求被拦）
     ManualOnly,
@@ -140,6 +136,9 @@ pub struct SiteSpec {
     pub note: &'static str,
 }
 
+// 用户 2026-12-27 口径（v3.6.1）：**源站清单只留皖北**。非皖北 10 站（安庆 / 马鞍山 / 六安 / 合肥 /
+// 宣城 / 芜湖 / 池州 / 黄山 / 铜陵 / 普农集团企业官网）已从注册表整条移除——不是隐藏、不是默认禁用，
+// 是设置页「源站状态」里不再出现；对应的 parser 适配器代码保留（intel_source），不影响其他源。
 pub const SITE_REGISTRY: &[SiteSpec] = &[
     // ── 省级 4 站（预研 3.2 实测）──
     SiteSpec {
@@ -162,18 +161,23 @@ pub const SITE_REGISTRY: &[SiteSpec] = &[
         base: "https://deal.ggzy.gov.cn", epoint: None,
         note: "预研实测 2026-10-28：列表接口 POST/GET 均 502，判定不可行，由省级平台覆盖",
     },
-    // ── 皖北七市交易平台（v3.5.4 起清单只留皖北：原先的安庆/马鞍山/六安/合肥/宣城/芜湖/池州/黄山/铜陵
-    //    共 9 个非皖北地市站与铜陵普农企业官网源已整体移除；省级 4 条通道保留）──
+    // ── 皖北地市·第一批（Epoint 标准 / 近标准，共用适配器）──
+
     SiteSpec { id: "chuzhou", name: "滁州市公共资源交易平台", city: "滁州", tier: Tier::CityBatch1,
         base: "https://ggzy.chuzhou.gov.cn", epoint: Some(EpointCfg { prefix: "/inteligentsearchNew", cnum: "", rn: 15, double_wrap: false }),
         note: "预研实测 2026-10-28：端点前缀 /inteligentsearchNew；标题34/全文56" },
+
     SiteSpec { id: "bozhou", name: "亳州市公共资源交易平台", city: "亳州", tier: Tier::CityBatch1,
         base: "https://ggzy.bozhou.gov.cn", epoint: Some(EpointCfg::std()),
         note: "预研实测 2026-10-28：去栏目过滤即可；标题20/全文26" },
-    // ── 皖北七市交易平台（参数特殊或命中偏低）──
+
+    // ── 皖北地市·第二批（参数特殊 / 2025 年改版站）──
     SiteSpec { id: "fuyang", name: "阜阳市公共资源交易平台", city: "阜阳", tier: Tier::CityBatch2,
-        base: "https://ggzy.fuyang.gov.cn", epoint: Some(EpointCfg { cnum: "001", rn: 15, ..EpointCfg::std() }),
-        note: "预研实测 2026-10-28：需用其默认参数形态（cnum=001、time:null）；标题12/全文29" },
+        // **v3.5.26 改址**：旧值 https://ggzy.fuyang.gov.cn 公网 DNS 实测 NOERROR 但无 A 记录（站点已迁）。
+        // 阜阳市公共资源交易中心 2025-09-19 公告新版、09-22 上线 https://jyzx.fy.gov.cn/fuyang/（首页 200）。
+        base: "https://jyzx.fy.gov.cn",
+        epoint: None,
+        note: "v3.5.26 实测 2026-12-26：base 改 jyzx.fy.gov.cn（旧 ggzy.fuyang.gov.cn 无 A 记录）；新版栏目页 /fuyang/jyxx/006002/transinfogc.html 只回模板壳、条目由 /fuyang/rest/GgSearchAction/getInfoMationList 异步取数；目录式 URL 403、无斜杠变体 301 到 :8510（不可达）。改由首页 /fuyang/ 静态栏目块解析（明细地址自带 /YYYYMMDD/）：白名单 006002/006002003 工程建设招标公告（14/14 标题含招标公告）、006001/006001002 政府采购公开招标（4/7）、006006/006006001 其它交易（3/11）；详情页 200 可取正文" },
     SiteSpec { id: "suzhou_ah", name: "宿州市公共资源交易平台", city: "宿州", tier: Tier::CityBatch2,
         // **v3.3.1 修正（拼音撞名）**：旧值 https://ggzy.suzhou.gov.cn 实测是**江苏苏州市**公共资源交易平台
         // （页面标题「苏州市公共资源交易平台」，苏ICP备08019857号-3，首页 466 处「苏州」、0 处「宿州」）。
@@ -187,41 +191,52 @@ pub const SITE_REGISTRY: &[SiteSpec] = &[
         // 传 001;002;…;007 才出 totalcount（实测「无人机」近 3 月 40 条、全年 944 条）。
         epoint: Some(EpointCfg { prefix: "/XZinteligentsearch", cnum: "001;002;003;004;005;006;007", rn: 15, double_wrap: false }),
         note: "v3.3.1 实测 2026-11-22：base 改 ggzyjy.ahsz.gov.cn（旧值 ggzy.suzhou.gov.cn 是江苏苏州站）；全文端点 /XZinteligentsearch/rest/esinteligentsearch/getFullTextDataNew；cnum 空串=0 条、须传 001;002;003;004;005;006;007；日期窗 sdt/edt 接受 yyyy-MM-dd；记录字段用 title/content/webdate/xiaquname/linkurl，无 purchaseName/projectno，采购人与编号需正文兜底" },
+
     SiteSpec { id: "bengbu", name: "蚌埠市公共资源交易平台", city: "蚌埠", tier: Tier::CityBatch2,
         base: "https://ggzy.bengbu.gov.cn", epoint: Some(EpointCfg::std()),
         note: "预研实测 2026-10-28：仅 https（http 307）；标题7/全文18" },
     SiteSpec { id: "huainan", name: "淮南市公共资源交易平台", city: "淮南", tier: Tier::CityBatch2,
-        base: "https://ggzy.huainan.gov.cn", epoint: Some(EpointCfg { prefix: "", cnum: "", rn: 15, double_wrap: true }),
-        note: "预研实测 2026-10-28：_es 端点 + 响应双层 JSON 包装需解包；标题2/全文3" },
+        // **v3.5.26 改址**：旧值 https://ggzy.huainan.gov.cn 公网 DNS 实测 NOERROR 但无 A 记录。
+        // 淮南公共资源交易中心 2025-04-30 网站改版上线 https://jy.ggj.huainan.gov.cn/（首页 200）。
+        base: "https://jy.ggj.huainan.gov.cn",
+        epoint: None,
+        note: "v3.5.26 实测 2026-12-26：base 改 jy.ggj.huainan.gov.cn（旧 ggzy.huainan.gov.cn 无 A 记录）；子栏目页 /jyxx/012001/012001001/trade_info.html 回 200 但条目前端渲染，列表接口 /rest/secaction/getJyxxInfoListYzm 需 YZM+ImgGuid 验证码、/datajson/category<号>.json 只有栏目结构不含条目；目录式 URL 403。改由首页 / 静态栏目块解析：白名单 012001/012001001（栏目页服务端名=招标公告）、012002/012002001（=招标公告）、012006/012006004、012007/012007001；详情页 200（实测取回「淮南市西部片区排水防涝…竞争性磋商公告」）" },
     SiteSpec { id: "huaibei", name: "淮北市公共资源交易平台", city: "淮北", tier: Tier::CityBatch2,
         base: "https://ggzy.huaibei.gov.cn", epoint: Some(EpointCfg::std()),
         note: "预研实测 2026-10-28：去栏目过滤即可；标题3/全文8" },
-    // ── 皖北七市农业农村局「通知公告 / 公示公告」栏目（v3.5.4 新增 · 农场采购源）──
-    // 用户 2026-12-27 要求：源站清单只留皖北、并加入皖北的农场采购搜索。
-    // 抓取走 intel_source::fetch_gov_agri（列表页 → 详情正文 → 采购分类），白名单已开启。
+
+    // ── 企业官网信息源（v2.3.0 需求③：首个实锚）──
+    // 普农集团只在本官网发公告（不去公共资源平台），没有它就漏源头。
+    // 抓取走 intel_source::fetch_html_source（列表页 + 逐条详情 + 两级命中）。
+
+    // ── 皖北七市农业农村局公示栏目（v3.5.27，用户 2026-12-26 需求）──
+    // 只抓「通知公告 / 公示公告」栏目，逐条进详情取正文后再做主题判定。
+    // 实测 2026-12-26：七市栏目页均 200 且为服务端渲染 HTML；详情页 200 可取正文。
     SiteSpec { id: "gov_huaibei", name: "淮北市农业农村局·通知公告", city: "淮北", tier: Tier::GovAgri,
         base: "https://ny.huaibei.gov.cn", epoint: None,
-        note: "2026-12-27 实测：列表 /xxfb/tzgg/index.html 服务端渲染（含日期 + 绝对详情链接），详情 /xxfb/tzgg/<id>.html" },
-    SiteSpec { id: "gov_bozhou", name: "亳州市农业农村局·公示公告", city: "亳州", tier: Tier::GovAgri,
+        note: "2026-12-26 实测：/xxfb/tzgg/index.html 列表 200，详情 /xxfb/tzgg/<id>.html 200；栏目内 31 条首屏条目含农机购置补贴公示、项目资金公示" },
+    SiteSpec { id: "gov_bozhou", name: "亳州市农业农村局·通知公告", city: "亳州", tier: Tier::GovAgri,
         base: "https://nyncj.bozhou.gov.cn", epoint: None,
-        note: "2026-12-27 实测：列表 /Content/showList/3867/page_1.html 服务端渲染，详情相对链接 /Content/show/<id>.html" },
+        note: "2026-12-26 实测：/Content/showList/3867/page_1.html 列表 200，详情 /Content/show/<id>.html 200；首屏含区域农机社会化服务中心项目资金补助结果公示、动物疫病诊断试剂采购询价公告" },
     SiteSpec { id: "gov_suzhou", name: "宿州市农业农村局·通知公告", city: "宿州", tier: Tier::GovAgri,
+        // **v3.6.1 改址（拼音撞名，与宿州公共资源交易平台同源问题）**：旧值 https://nyncj.suzhou.gov.cn
+        // 实测是**江苏苏州市农业农村局**（页面标题「公示公告 - 苏州市农业农村局」、全文 25 处「苏州」、
+        // 0 处「宿州」）。安徽宿州农业农村局为 https://nyncj.ahsz.gov.cn
+        //（标题「通知公告_宿州市农业农村局」、29 处「宿州」、0 处「苏州」）。
         base: "https://nyncj.ahsz.gov.cn", epoint: None,
-        // 注意：nyncj.suzhou.gov.cn 是**江苏苏州市**农业农村局（页面 25 处「苏州」、0 处「宿州」，苏ICP备10219514号-1）；
-        // 宿州（安徽）真实站点为 nyncj.ahsz.gov.cn（标题「宿州市农业农村局」，57 处「宿州」）。同一拼音撞名，与 ggzy 站同一类坑。
-        note: "2026-12-27 实测：base 必须 nyncj.ahsz.gov.cn（nyncj.suzhou.gov.cn 是江苏苏州站）；列表 /tzgg/index.html，详情 /tzgg/<id>.html" },
+        note: "2026-12-27 实测：/tzgg/index.html 列表 200（共 41 页），详情 /tzgg/<id>.html 200；首屏含「公开遴选招标代理机构公告」「高标准农田初步设计评审情况公示」" },
     SiteSpec { id: "gov_bengbu", name: "蚌埠市农业农村局·通知公告", city: "蚌埠", tier: Tier::GovAgri,
         base: "https://nyncj.bengbu.gov.cn", epoint: None,
-        note: "2026-12-27 实测：列表 /xwdt/tzgg/index.html 服务端渲染，详情 /xwdt/tzgg/<id>.html" },
-    SiteSpec { id: "gov_fuyang", name: "阜阳市农业农村局·公示公告", city: "阜阳", tier: Tier::GovAgri,
+        note: "2026-12-26 实测：/xwdt/tzgg/index.html 列表 200，详情 /xwdt/tzgg/<id>.html 200" },
+    SiteSpec { id: "gov_fuyang", name: "阜阳市农业农村局·通知公告", city: "阜阳", tier: Tier::GovAgri,
         base: "https://nync.fy.gov.cn", epoint: None,
-        note: "2026-12-27 实测：列表 /Content/showList/4759/page_1.html 服务端渲染，详情相对链接 /Content/show/<id>.html" },
+        note: "2026-12-26 实测：/Content/showList/4759/page_1.html 列表 200，详情 /Content/show/<id>.html 200" },
     SiteSpec { id: "gov_huainan", name: "淮南市农业农村局·通知公告", city: "淮南", tier: Tier::GovAgri,
         base: "https://nyncj.huainan.gov.cn", epoint: None,
-        note: "2026-12-27 实测：列表 /xwzx/tzgg/index.html 服务端渲染，详情 /xwzx/tzgg/<id>.html" },
+        note: "2026-12-26 实测：/xwzx/tzgg/index.html 列表 200，详情 /xwzx/tzgg/<id>.html 200" },
     SiteSpec { id: "gov_chuzhou", name: "滁州市农业农村局·通知公告", city: "滁州", tier: Tier::GovAgri,
         base: "https://nyncj.chuzhou.gov.cn", epoint: None,
-        note: "2026-12-27 实测：列表 /xwdt/tzgg/index.html 服务端渲染，详情 /xwdt/tzgg/<id>.html" },
+        note: "2026-12-26 实测：/xwdt/tzgg/index.html 列表 200，详情 /xwdt/tzgg/<id>.html 200" },
 ];
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -233,25 +248,18 @@ pub const SITE_REGISTRY: &[SiteSpec] = &[
 //  用**白名单**而不是黑名单：新增站点若忘了登记，默认落到「未开启」而不是「悄悄开始抓」。
 //  这条是安全默认值——静默上线的代价（用户看到假的「已接入 N 源」）远高于漏开一站。
 
-/// v3.5.4 首发实际抓取的源（12 个）：皖北七市交易平台里已实测可用的 5 站 +
-/// 皖北七市农业农村局 7 站（农场采购源）。
+/// 实际抓取的源（v3.6.1 起 14 个：皖北七市交易平台 7 + 皖北七市农业农村局公示栏目 7）。
 ///
-/// 证据：城市交易平台有 2026-11-06 真实抓取落库证据（滁州/亳州/宿州/蚌埠/淮北）；
-/// 农业农村局 7 站于 2026-12-27 逐站实测列表页可解析（见各站 `note`）。
-/// 阜阳、淮南两站交易平台**实测不可用**，不进白名单（见各站 note 的 2026-12-27 实测结论）。
+/// 每一条都有实测证据（列表页 200 + 详情正文可取）：
+/// 滁州 / 亳州 / 宿州 / 蚌埠 / 淮北（Epoint 全文端点，2026-10-28~11-22 实测）；
+/// 阜阳（jyzx.fy.gov.cn）、淮南（jy.ggj.huainan.gov.cn）——2025 年改版新平台，首页静态栏目块 + 详情 200；
+/// 七市农业农村局公示栏目 2026-12-26 逐站实测，宿州 2026-12-27 改指 nyncj.ahsz.gov.cn
+///（旧值 nyncj.suzhou.gov.cn 是江苏苏州市农业农村局）。
+/// 省级 4 站中 ccgp 为人工通道、deal.ggzy 判定不可行，均不进自动调度。
 pub const RELEASE_ENABLED_SITES: &[&str] = &[
-    "chuzhou",
-    "bozhou",
-    "suzhou_ah",
-    "bengbu",
-    "huaibei",
-    "gov_huaibei",
-    "gov_bozhou",
-    "gov_suzhou",
-    "gov_bengbu",
-    "gov_fuyang",
-    "gov_huainan",
-    "gov_chuzhou",
+    "chuzhou", "bozhou", "suzhou_ah", "bengbu", "huaibei", "fuyang", "huainan",
+    // v3.5.27：皖北七市农业农村局公示栏目（2026-12-26 逐站实测 200 + 详情正文可抓；宿州 2026-12-27 改指 ahsz）
+    "gov_huaibei", "gov_bozhou", "gov_suzhou", "gov_bengbu", "gov_fuyang", "gov_huainan", "gov_chuzhou",
 ];
 
 /// 首发未开启的源（代码就绪、沙箱出口层拦截或需凭据，未取得实测证据）。
@@ -280,7 +288,8 @@ pub fn coverage_counts() -> (usize, usize) {
         .iter()
         .filter(|s| s.tier.is_scheduled() && is_enabled_for_release(s.id))
         .count();
-    // 计划覆盖 = 皖北口径的注册表全量（省级 4 条通道 + 皖北七市交易平台 7 站 + 皖北七市农业农村局 7 站）
+    // 计划覆盖 = 注册表全量（v3.6.1 起 18 源：省级/全国 4 + 皖北交易平台 7 + 皖北农业农村局 7）
+    // 含不可行的 deal.ggzy 与人工通道 ccgp，如实计数
     (connected, SITE_REGISTRY.len())
 }
 
@@ -656,8 +665,12 @@ pub struct SiteResult {
 /// 构造 Epoint 全文检索请求（模板逆向自六安 jysearch.js，预研 5.3）
 pub fn build_epoint_request(spec: &SiteSpec, wd: &str, start: &str, end: &str, page: usize) -> (String, String) {
     let cfg = spec.epoint.as_ref().expect("epoint site");
-    // v3.5.4：黄山站（旧端点 /getFullTextData）已随非皖北站移除，统一走新端点
-    let path = format!("{}/rest/esinteligentsearch/getFullTextDataNew", cfg.prefix);
+    // 黄山旧端点；其余 _es/标准/新前缀
+    let path = if spec.id == "huangshan" {
+        format!("{}/rest/esinteligentsearch/getFullTextData", cfg.prefix)
+    } else {
+        format!("{}/rest/esinteligentsearch/getFullTextDataNew", cfg.prefix)
+    };
     let url = format!("{}{}", spec.base, path);
     let cnum = cfg.cnum.to_string();
     // **v2.3.0 修正①**：`time` 必须为空数组或 null。
@@ -1047,8 +1060,8 @@ pub fn fetch_site(
     today: &str,
 ) -> Result<Vec<IntelItem>, FetchFail> {
     match spec.tier {
-        // CityBatch* 里若有非 Epoint 同族源（v3.5.4 起池州/芜湖已随非皖北站移除），由 intel_source 按 kind_of 接管
-        Tier::CityBatch1 | Tier::CityBatch2 | Tier::CityWeekly => {
+        // 池州 / 芜湖虽在 CityBatch2 里，但它们的接口与 Epoint 同族无关，由 intel_source 接管
+        Tier::CityBatch1 | Tier::CityBatch2 | Tier::CityWeekly | Tier::GovAgri => {
             match crate::intel_source::kind_of(spec.id) {
                 crate::intel_source::SourceKind::EpointFulltext => fetch_epoint(spec, http, wd, start, end, today),
                 _ => crate::intel_source::fetch_by_kind(spec, http, wd, start, end, today),
@@ -1056,8 +1069,6 @@ pub fn fetch_site(
         }
         Tier::ProvincialFallback => fetch_huicaiyun(spec, http, wd, start, end, today),
         Tier::ProvincialMain => fetch_ggzy_ah(spec, http, wd, start, end, today),
-        // v3.5.4：皖北七市农业农村局「农场采购」源——列表页 + 详情正文 + 采购分类
-        Tier::GovAgri => crate::intel_source::fetch_gov_agri(spec, http, start, end, today, 40),
         _ => Err(FetchFail::local(FetchStatus::ParseError, "该源不在自动调度范围")),
     }
 }
@@ -1076,7 +1087,16 @@ pub fn fetch_site_with_retry(
     let r = RetryingHttp::new(http, sleeper);
     let out = fetch_site(spec, &r, wd, start, end, today);
     match out {
-        Ok(v) => Ok(v),
+        Ok(mut v) => {
+            // v3.5.27：正文复核放在重试包装**之外**，用原始 http 直取详情页。
+            // 理由：Detail 请求不属于「列表请求的重试链」，若走 RetryingHttp 会把
+            // DiagEntry.attempts 从 3 抬到 4，诊断里的「尝试次数」就失真了。
+            // 只对「接口自带摘要」的源做（Epoint / 池州 / 芜湖）；HTML 源抓列表时已逐条取正文。
+            if !crate::intel_source::kind_of(spec.id).needs_detail_fetch() {
+                crate::intel_source::verify_bodies(&mut v, http, crate::intel_source::DETAIL_VERIFY_CAP);
+            }
+            Ok(v)
+        }
         Err(mut f) => {
             // 适配器已带出 HTTP 层信息就不覆盖（那是更精确的一手信息）
             if f.url.is_empty() {
@@ -1341,6 +1361,15 @@ pub struct IntelState {
     /// serde(default)：老 intel_state.json 无此字段时按空集加载，平滑升级。
     #[serde(default)]
     pub excluded_projects: std::collections::BTreeSet<String>,
+    /// v3.5.19（2026-12-19 用户：「标记无关后…二次抓取到也不再显示」）：卡片级公告抑制表
+    /// ——`卡片键 → 该卡名下全部公告 URL（含转载副本）`。
+    ///
+    /// 为什么要在项目键之外再加一层 URL：同一条公告换了引擎键（采购人缺失 ↔ 回填、
+    /// 项目名归一差异）时，键前缀匹配会漏掉它，重抓就复活；URL 是公告最稳的身份，
+    /// 收录后同一公告无论归到哪个项目都不再显示。
+    /// serde(default)：老 intel_state.json 无此字段时按空表加载，平滑升级。
+    #[serde(default)]
+    pub excluded_urls: std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
     /// 已见条目（去重 + first_seen），按 key
     pub items: BTreeMap<String, IntelItem>,
     /// 最近一次日采集日期（YYYY-MM-DD）
@@ -1476,7 +1505,10 @@ pub fn merge_items(state: &mut IntelState, incoming: Vec<IntelItem>, today: &str
     for it in incoming {
         // 2026-11-30 改版：项目级排除名单命中——新公告默认忽略（降为 Excluded，
         // 不进相关列表；人工改判的覆盖语义保持一致）。
-        if is_excluded_project(state, &it.key) {
+        // v3.5.19：命中口径扩到「公告 URL」——标过无关的公告即便换了引擎键重抓，
+        // 也不会以「相关」身份再进列表（用户要求：二次抓取到也不再显示）。
+        let it_url = it.url.clone();
+        if is_suppressed(state, &it.key, &it_url) {
             let mut kept = it;
             kept.relevance = Relevance::Excluded;
             kept.manual_verdict = true;
@@ -1553,6 +1585,72 @@ pub fn is_excluded_project(state: &IntelState, key: &str) -> bool {
         .excluded_projects
         .iter()
         .any(|p| key.starts_with(p.as_str()))
+}
+
+/// v3.5.19：卡片级「无关」登记（界面「标记无关」走这条）。
+///
+/// 比 [`exclude_project`] 多做两件事，正是用户要求的「二次抓取到也不再显示」：
+/// 1. **整卡识别**——聚合键（`k:采购人|项目名`）进排除名单，读取侧按聚合键整卡剔除，
+///    该卡名下的**新公告**（此前没抓过的）也不会把这个卡重新长出来；
+/// 2. **公告身份兜底**——把该卡名下全部公告 URL 收进 [`IntelState::excluded_urls`]，
+///    同一条公告日后换了引擎键/聚合键重抓，仍按 URL 命中、不再显示。
+///
+/// 采购人缺失的卡（`k:|项目名`）额外记一条 `n:项目名` 抑制键：这种卡最容易在
+/// 「采购人后来被回填」后换个聚合键复活。`n:` 只对**采购人缺失时标过无关**的项目生效，
+/// 同名不同采购人仍按聚合键隔离，不误伤。
+pub fn exclude_card(state: &mut IntelState, card_key: &str, urls: &[String]) -> usize {
+    let key = card_key.trim();
+    if key.is_empty() {
+        return 0;
+    }
+    state.excluded_projects.insert(key.to_string());
+    if let Some(name) = key.strip_prefix("k:|") {
+        let name = name.trim();
+        if !name.is_empty() {
+            state.excluded_projects.insert(format!("n:{name}"));
+        }
+    }
+    let set = state
+        .excluded_urls
+        .entry(key.to_string())
+        .or_default();
+    for u in urls {
+        let t = u.trim();
+        if !t.is_empty() {
+            set.insert(t.to_string());
+        }
+    }
+    let urls_of_card = state
+        .excluded_urls
+        .get(key)
+        .cloned()
+        .unwrap_or_default();
+    let node_prefix = format!("{key}#");
+    let mut n = 0usize;
+    for (k, it) in state.items.iter_mut() {
+        let hit = k == key || k.starts_with(&node_prefix) || urls_of_card.contains(&it.url);
+        if hit && it.relevance != Relevance::Excluded {
+            it.relevance = Relevance::Excluded;
+            it.manual_verdict = true;
+            state.overrides.insert(k.clone(), Relevance::Excluded);
+            n += 1;
+        }
+    }
+    n
+}
+
+/// v3.5.19：条目是否被「无关」抑制——键前缀命中，或公告 URL 命中卡片抑制表。
+/// 采集合并（[`merge_items`]）用它：二次抓取到的同一公告/同一项目不再进相关列表。
+pub fn is_suppressed(state: &IntelState, key: &str, url: &str) -> bool {
+    if is_excluded_project(state, key) {
+        return true;
+    }
+    let u = url.trim();
+    !u.is_empty()
+        && state
+            .excluded_urls
+            .values()
+            .any(|s| s.contains(u))
 }
 
 /// 日采集编排：按注册表顺序抓取全部调度源（同站间隔由调用方 sleep）。
@@ -1870,7 +1968,7 @@ mod tests {
                 site_name: "n".into(),
                 title: "<em>无</em><em>人</em><em>机</em>采购公告".into(),
                 org: "<b>某县农业农村局</b>".into(),
-                area: "六安市".into(),
+                area: "亳州市".into(),
                 date: "2026-10-20".into(),
                 amount: None,
                 url: "https://x.example/a.html".into(),
@@ -1928,7 +2026,7 @@ mod tests {
             "result": { "results": [
                 { "title": "XX县农业无人机植保服务采购公告", "webdate": "2026-10-20 10:00:00",
                   "linkurl": "/jyxx/001/202610/t20261020_123.html", "infoid": "a1",
-                  "purchaseName": "XX县农业农村局", "xiaqucode": "阜阳市",
+                  "purchaseName": "XX县农业农村局", "xiaqucode": "亳州市",
                   "content": "为推进统防统治工作，采购植保无人机" },
                 { "title": "城市宣传片航拍服务招标", "webdate": "2026-10-19",
                   "linkurl": "https://ggzy.example.com/jyxx/002.html", "infoid": "a2", "content": "航拍" }
@@ -1937,28 +2035,29 @@ mod tests {
     }
 
     #[test]
-    fn epoint_request_chuzhou_new_prefix_and_suzhou_special_root() {
+    fn epoint_request_chuzhou_and_bozhou_paths() {
         let cz = SITE_REGISTRY.iter().find(|s| s.id == "chuzhou").unwrap();
         let (url, body) = build_epoint_request(cz, "无人机", "2026-07-28", "2026-10-28", 0);
         assert!(url.starts_with("https://ggzy.chuzhou.gov.cn/inteligentsearchNew/rest/esinteligentsearch/getFullTextDataNew"));
         assert!(body.contains("\"wd\":\"无人机\""));
-        // 宿州（安徽）非标准前缀：/XZinteligentsearch；域名必须 ahsz（suzhou.gov.cn 是江苏苏州）
-        let sz = SITE_REGISTRY.iter().find(|s| s.id == "suzhou_ah").unwrap();
-        let (url2, _) = build_epoint_request(sz, "无人机", "2026-07-28", "2026-10-28", 0);
-        assert!(url2.starts_with("https://ggzyjy.ahsz.gov.cn/XZinteligentsearch/rest/esinteligentsearch/getFullTextDataNew"));
+        // 标准 Epoint 站（亳州）：走 /inteligentsearch 标准前缀（v3.6.1 起非皖北站已移除，
+        // 原「马鞍山 _es 根路径」样本不再在注册表内，改由皖北标准站守这条契约）
+        let bz = SITE_REGISTRY.iter().find(|s| s.id == "bozhou").unwrap();
+        let (url2, _) = build_epoint_request(bz, "无人机", "2026-07-28", "2026-10-28", 0);
+        assert!(url2.starts_with("https://ggzy.bozhou.gov.cn/inteligentsearch/rest/"));
     }
 
     #[test]
     fn parse_epoint_extracts_six_fields_and_resolves_relative_link() {
-        let luan = SITE_REGISTRY.iter().find(|s| s.id == "fuyang").unwrap();
-        let http = MockHttp::ok("fuyang.gov.cn", &epoint_body());
-        let items = fetch_site(luan, &http, KEYWORD, "2026-07-28", "2026-10-28", "2026-10-28").unwrap();
+        let bozhou = SITE_REGISTRY.iter().find(|s| s.id == "bozhou").unwrap();
+        let http = MockHttp::ok("bozhou.gov.cn", &epoint_body());
+        let items = fetch_site(bozhou, &http, KEYWORD, "2026-07-28", "2026-10-28", "2026-10-28").unwrap();
         assert_eq!(items.len(), 2);
         let it = &items[0];
         assert_eq!(it.title, "XX县农业无人机植保服务采购公告");
         assert_eq!(it.date, "2026-10-20");
-        assert_eq!(it.url, "https://ggzy.fuyang.gov.cn/jyxx/001/202610/t20261020_123.html");
-        assert_eq!(it.site_name, luan.name);
+        assert_eq!(it.url, "https://ggzy.bozhou.gov.cn/jyxx/001/202610/t20261020_123.html");
+        assert_eq!(it.site_name, bozhou.name);
         assert!(!it.incomplete, "六字段齐备不应标信息不全");
     }
 
@@ -2029,19 +2128,22 @@ mod tests {
     #[test]
     fn network_failure_retried_twice_with_5s_then_15s() {
         // 需求②：网络类失败重试 2 次，间隔 5s / 15s 递增
-        let spec = SITE_REGISTRY.iter().find(|s| s.id == "fuyang").unwrap();
+        let spec = SITE_REGISTRY.iter().find(|s| s.id == "bozhou").unwrap();
         let http = FlakyHttp::new(2, HttpErr::Network("reset by peer".into()), &epoint_body());
         let sleeper = SpySleeper::new();
         let out = fetch_site_with_retry(spec, &http, &sleeper, KEYWORD, "2026-07-28", "2026-10-28", "2026-10-28");
         assert!(out.is_ok(), "两次失败后第三次应成功");
-        assert_eq!(http.seen.get(), 3, "共 3 次尝试（首试 + 2 次重试）");
+        // 3 次列表尝试（首试 + 2 次重试）；v3.5.27 起候选条目还会多打详情页取正文。
+        // 本夹具 2 条记录里第 2 条（城市宣传片航拍）已判 Excluded、不进复核候选，故只多 1 次。
+        // 重试节奏（5s、15s）才是本用例的契约，调用总数只随候选条目数线性变化。
+        assert_eq!(http.seen.get(), 3 + 1, "3 次列表尝试 + 1 次详情正文复核");
         assert_eq!(*sleeper.waits.borrow(), vec![5u64, 15u64], "重试间隔必须是 5s、15s");
     }
 
     #[test]
     fn blocked_is_never_retried() {
         // 需求②后半：Blocked（验证码/拦截）不重试，立即降级——越重试封得越久
-        let spec = SITE_REGISTRY.iter().find(|s| s.id == "fuyang").unwrap();
+        let spec = SITE_REGISTRY.iter().find(|s| s.id == "bozhou").unwrap();
         let http = FlakyHttp::new(99, HttpErr::Blocked("captcha_page"), "");
         let sleeper = SpySleeper::new();
         let e = fetch_site_with_retry(spec, &http, &sleeper, KEYWORD, "2026-07-28", "2026-10-28", "2026-10-28").unwrap_err();
@@ -2054,14 +2156,14 @@ mod tests {
     #[test]
     fn retry_exhausted_reports_three_attempts_and_status_code() {
         // 三次全失败：诊断要能说清「试了几次」「服务端给了什么码」「回了什么」
-        let spec = SITE_REGISTRY.iter().find(|s| s.id == "fuyang").unwrap();
+        let spec = SITE_REGISTRY.iter().find(|s| s.id == "bozhou").unwrap();
         // 网络类错误连试 3 次仍不行 → attempts=3，URL 落到诊断里
         let http = FlakyHttp::new(99, HttpErr::Network("connection reset".into()), "");
         let sleeper = SpySleeper::new();
         let e = fetch_site_with_retry(spec, &http, &sleeper, KEYWORD, "2026-07-28", "2026-10-28", "2026-10-28").unwrap_err();
         assert_eq!(http.seen.get(), 3);
         assert_eq!(e.attempts, 3);
-        assert!(e.url.contains("fuyang.gov.cn"), "诊断要带实际请求 URL，实际：{}", e.url);
+        assert!(e.url.contains("bozhou.gov.cn"), "诊断要带实际请求 URL，实际：{}", e.url);
 
         // 状态码类（非网络类）一次即止，但状态码与响应体原文必须保住
         let http2 = FlakyHttp::new(99, HttpErr::Status(503, "服务暂不可用".into()), "");
@@ -2098,7 +2200,7 @@ mod tests {
         // 「复制诊断」贴回来的那段文本：六项要素齐全，缺项要写清（不能留空白让人猜）
         let d = DiagEntry {
             ts: "2026-10-29T10:30:00Z".into(),
-            url: "https://ggzy.fuyang.gov.cn/rest/esinteligentsearch/getFullTextDataNew".into(),
+            url: "https://ggzy.bozhou.gov.cn/rest/esinteligentsearch/getFullTextDataNew".into(),
             http_status: Some(403),
             kind: "被拦截".into(),
             detail: "命中拦截特征 captcha_page".into(),
@@ -2126,8 +2228,6 @@ mod tests {
         let http = MockHttp { responses: BTreeMap::from([("gov.cn".to_string(), Ok(empty))]), calls: Default::default() };
         let sleeper = NoSleep;
         let (results, _) = run_daily_at(&mut st, &http, &sleeper, "2026-10-28", "2026-07-28", "2026-10-28", "2026-10-29T02:00:00Z");
-        // v3.5.4：run_daily 只跑白名单，故挑白名单内的滁州（Epoint 站）作成功样本；
-        // 阜阳已不在白名单（2026-12-27 实测端点 502），不能再用它断言"成功落诊断"。
         let ok = results.iter().find(|r| r.site_id == "chuzhou").unwrap();
         assert_eq!(ok.status, FetchStatus::Ok);
         let row = &st.sites["chuzhou"];
@@ -2243,7 +2343,7 @@ mod tests {
         // AC-2-4：分页重复只留一条
         let mut st = IntelState::default();
         let a = IntelItem {
-            key: "fuyang|https://x/1.html".into(), site_id: "fuyang".into(), site_name: "阜阳".into(),
+            key: "bozhou|https://x/1.html".into(), site_id: "bozhou".into(), site_name: "亳州".into(),
             title: "t".into(), org: "o".into(), area: "a".into(), date: "2026-10-20".into(),
             amount: None, url: "https://x/1.html".into(), relevance: Relevance::Core, reasons: vec![],
             incomplete: false, manual_verdict: false, first_seen: "2026-10-28".into(),
@@ -2257,15 +2357,15 @@ mod tests {
     #[test]
     fn blocked_and_network_failures_are_distinguishable() {
         // AC-2-5：拦截 / 网络失败 / 解析失败三种状态可区分
-        let spec = SITE_REGISTRY.iter().find(|s| s.id == "fuyang").unwrap();
-        let blocked = MockHttp { responses: BTreeMap::from([("fuyang".to_string(), Ok("<html>频繁访问!</html>".to_string()))]), calls: Default::default() };
+        let spec = SITE_REGISTRY.iter().find(|s| s.id == "bozhou").unwrap();
+        let blocked = MockHttp { responses: BTreeMap::from([("bozhou".to_string(), Ok("<html>频繁访问!</html>".to_string()))]), calls: Default::default() };
         let e = fetch_site(spec, &blocked, KEYWORD, "2026-07-28", "2026-10-28", "2026-10-28").unwrap_err();
         assert_eq!(e.status, FetchStatus::Blocked);
         assert!(e.detail.contains("拦截特征"));
         let offline = MockHttp { responses: BTreeMap::new(), calls: Default::default() };
         let e2 = fetch_site(spec, &offline, KEYWORD, "2026-07-28", "2026-10-28", "2026-10-28").unwrap_err();
         assert_eq!(e2.status, FetchStatus::Network);
-        let bad = MockHttp { responses: BTreeMap::from([("fuyang".to_string(), Ok("not json".to_string()))]), calls: Default::default() };
+        let bad = MockHttp { responses: BTreeMap::from([("bozhou".to_string(), Ok("not json".to_string()))]), calls: Default::default() };
         let e3 = fetch_site(spec, &bad, KEYWORD, "2026-07-28", "2026-10-28", "2026-10-28").unwrap_err();
         assert_eq!(e3.status, FetchStatus::ParseError);
     }
@@ -2273,11 +2373,11 @@ mod tests {
     #[test]
     fn missing_required_fields_marked_incomplete_not_dropped() {
         // AC-2-1：六项缺任一 → 标"信息不全"，不静默丢弃
-        let spec = SITE_REGISTRY.iter().find(|s| s.id == "fuyang").unwrap();
+        let spec = SITE_REGISTRY.iter().find(|s| s.id == "bozhou").unwrap();
         let body = serde_json::json!({
             "result": { "results": [ { "title": "某县植保无人机采购", "linkurl": "/x/1.html" } ] }
         }).to_string();
-        let http = MockHttp::ok("fuyang.gov.cn", &body);
+        let http = MockHttp::ok("bozhou.gov.cn", &body);
         let items = fetch_site(spec, &http, KEYWORD, "2026-07-28", "2026-10-28", "2026-10-28").unwrap();
         assert_eq!(items.len(), 1);
         assert!(items[0].incomplete);
@@ -2287,9 +2387,9 @@ mod tests {
     fn manual_verdict_survives_refetch() {
         // AC-2-7：人工改判后再次采集同条目不覆盖
         let mut st = IntelState::default();
-        let key = "fuyang|https://x/1.html";
+        let key = "bozhou|https://x/1.html";
         st.items.insert(key.to_string(), IntelItem {
-            key: key.into(), site_id: "fuyang".into(), site_name: "阜阳".into(),
+            key: key.into(), site_id: "bozhou".into(), site_name: "亳州".into(),
             title: "t".into(), org: "o".into(), area: "a".into(), date: "2026-10-20".into(),
             amount: None, url: "https://x/1.html".into(), relevance: Relevance::Core, reasons: vec![],
             incomplete: false, manual_verdict: false, first_seen: "2026-10-28".into(),
@@ -2299,7 +2399,7 @@ mod tests {
         assert!(set_verdict(&mut st, key, Relevance::Excluded));
         // 再次采集到同 key 的 Core 条目
         let again = IntelItem {
-            key: key.into(), site_id: "fuyang".into(), site_name: "阜阳".into(),
+            key: key.into(), site_id: "bozhou".into(), site_name: "亳州".into(),
             title: "t".into(), org: "o".into(), area: "a".into(), date: "2026-10-20".into(),
             amount: None, url: "https://x/1.html".into(), relevance: Relevance::Core, reasons: vec![],
             incomplete: false, manual_verdict: false, first_seen: "2026-10-29".into(),
@@ -2325,11 +2425,11 @@ mod tests {
         assert!(summary.contains(&format!("已接入 {} / 计划覆盖 {} 源", connected, planned)));
         // epoint 空数组：page0 非空记录数组→Ok 0 条
         let ok_sources = results.iter().filter(|r| r.status == FetchStatus::Ok).count();
-        // v3.5.4 首发闸门：只跑白名单 12 源——其中 5 个 Epoint 地市站（滁州/亳州/宿州/蚌埠/淮北）
-        // 能解析这份 Epoint mock（空结果=成功，AC-2-8）；7 个农业农村局（农场采购）源要的是
-        // 列表页 HTML，与这份 Epoint mock 不匹配，计 7 个失败源，摘要如实呈现。
+        // v2.2.6 首发闸门：只跑白名单源——Epoint 地市站（滁州/亳州/宿州/蚌埠/淮北）
+        // 解析空结构成功（空结果=成功，AC-2-8）；阜阳/淮南为首页栏目块、七个农业农村局为 HTML 栏目，
+        // 适配器与这份 Epoint mock 不匹配，如实计入失败源，摘要不得粉饰。
         assert_eq!(ok_sources, 5);
-        // 闸门本身的可观察证据：结果集恰为 8 条，且全部落在白名单内、不含任何禁用源。
+        // 闸门本身的可观察证据：结果集恰为白名单条数，且全部落在白名单内、不含任何禁用源。
         assert_eq!(results.len(), RELEASE_ENABLED_SITES.len(), "首发只应尝试白名单源");
         for r in results.iter() {
             assert!(
@@ -2349,23 +2449,30 @@ mod tests {
 
     #[test]
     fn registry_is_honest_about_verification() {
-        // AC-2-9 / AC-2-10：调度源数量、皖北口径、人工/不可行源不进调度
-        // v3.5.4：清单只留皖北 → 4 省级通道 + 皖北七市交易平台 7 + 皖北七市农业农村局 7 = 18
+        // AC-2-9 / AC-2-10：调度源数量、人工/不可行源不进调度
+        // v3.6.1（用户 2026-12-27 口径「只留皖北」）：18 计划 = 4 省级/全国通道 + 7 皖北交易平台 + 7 农业农村局公示
         let (connected, planned) = coverage_counts();
-        assert_eq!(planned, 18, "4 省级 + 皖北七市交易平台 7 + 皖北七市农业农村局 7");
-        // 首发闸门：18 个排期源里只开实测通过的 12 个，其余默认禁用。
-        assert_eq!(connected, 12, "首发只开白名单 12 源");
-        assert_eq!(RELEASE_ENABLED_SITES.len(), 12);
-        // 18 条注册表里只有 16 条属"排期档"（ccgp 人工通道 / deal_ggzy 不可行进调度之外），
-        // 白名单开 12 条 → 未开启 4 条：省级 2（ggzy_ah / huicaiyun）+ 阜阳 / 淮南交易平台。
-        assert_eq!(release_disabled_sites().len(), 16 - 12, "16 排期源中 4 个未开启");
+        assert_eq!(planned, 18, "4 省级/全国通道 + 7 皖北交易平台 + 7 农业农村局公示");
+        assert_eq!(connected, 14, "白名单 14 源：7 交易平台 + 7 农业农村局");
+        assert_eq!(RELEASE_ENABLED_SITES.len(), 14);
+        // 默认禁用只剩 2 条省级通道：ggzy_ah（省级主站，靠地市覆盖）与 huicaiyun（验证码兜底）。
+        // 皖北 14 个排期源必须全部在白名单里，一条都不许落到「代码就绪、默认禁用」。
+        let off = release_disabled_sites();
+        assert_eq!(off.len(), 2, "只剩省级主站/徽采云 2 条默认禁用，实际：{:?}", off);
+        assert_eq!(off, vec!["ggzy_ah", "huicaiyun"]);
         assert_eq!(SITE_REGISTRY.iter().filter(|s| s.tier == Tier::CityBatch1).count(), 2);
         assert_eq!(SITE_REGISTRY.iter().filter(|s| s.tier == Tier::CityBatch2).count(), 5);
-        assert_eq!(SITE_REGISTRY.iter().filter(|s| s.tier == Tier::GovAgri).count(), 7, "皖北七市农业农村局农场采购源");
-        assert_eq!(SITE_REGISTRY.iter().filter(|s| s.tier == Tier::CityWeekly).count(), 0, "降级观察档已随非皖北站移除");
-        // 用户 2026-12-27 要求：清单不得再出现任何非皖北地市站与企业官网源
-        for gone in ["anqing", "maanshan", "luan", "hefei", "xuancheng", "wuhu", "chizhou", "huangshan", "tongling", "pjwnc"] {
-            assert!(!SITE_REGISTRY.iter().any(|s| s.id == gone), "非皖北源 {} 必须已从注册表移除", gone);
+        assert_eq!(SITE_REGISTRY.iter().filter(|s| s.tier == Tier::GovAgri).count(), 7);
+        // 非皖北源必须一条都不留：不是默认禁用，是注册表整条移除（设置页不再出现）
+        for gone in [
+            "anqing", "maanshan", "luan", "hefei", "xuancheng", "wuhu", "chizhou", "huangshan",
+            "tongling", "pjwnc",
+        ] {
+            assert!(
+                !SITE_REGISTRY.iter().any(|s| s.id == gone),
+                "非皖北源 {} 必须已从注册表移除",
+                gone
+            );
         }
         assert!(!Tier::ManualOnly.is_scheduled());
         assert!(!Tier::Infeasible.is_scheduled());

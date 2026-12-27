@@ -97,12 +97,25 @@ fn load_prefs(conn: &rusqlite::Connection) -> QuietHours {
     }
 }
 
+/// A16（2026-12-16 需求 8）：晨报通知开关。「应用未运行 → 事后补发」缺省关、
+/// 通知总开关缺省开——缺省值定义在 `brief::NotifyPrefs::default()` 一处，
+/// 壳层不复制一遍（避免两处默认值漂移）。
+fn load_notify_prefs(conn: &rusqlite::Connection) -> brief::NotifyPrefs {
+    let notify = sync_client::state_get(conn, sync_client::keys::BRIEF_NOTIFY);
+    let late = sync_client::state_get(conn, sync_client::keys::BRIEF_LATE_RESEND);
+    brief::NotifyPrefs::from_flags(notify.as_deref(), late.as_deref())
+}
+
 /// 偏好的 JSON 形态（time input 的 value 格式就是 HH:MM）。
 fn prefs_json(conn: &rusqlite::Connection) -> serde_json::Value {
     let quiet = load_prefs(conn);
+    let notify = load_notify_prefs(conn);
     serde_json::json!({
         "quiet_start": wb_core::local_time::fmt_hhmm(quiet.start_minute),
         "quiet_end": wb_core::local_time::fmt_hhmm(quiet.end_minute),
+        // A16：两道开关（界面④提醒送达卡片上的两个复选框）
+        "notify_enabled": notify.notify_enabled,
+        "late_resend_enabled": notify.late_resend_enabled,
     })
 }
 
@@ -256,13 +269,17 @@ fn get_prefs(paths: State<Mutex<AppPaths>>) -> Result<serde_json::Value, String>
     Ok(prefs_json(store.conn()))
 }
 
-/// 单机偏好写入：免打扰窗口（HH:MM）。v3.0 集成后语音/音效/主题已整体移除，
-/// 契约只剩两个字段。时间格式在本地就拦下，不合法不落库；成功返回回读后的规范值。
+/// 单机偏好写入：免打扰窗口（HH:MM）+ A16 两道通知开关。
+/// v3.0 集成后语音/音效/主题已整体移除；v3.5.4 增补 `notifyEnabled` /
+/// `lateResendEnabled` 两个可选布尔（不传即不改，老调用方零破坏）。
+/// 时间格式在本地就拦下，不合法不落库；成功返回回读后的规范值。
 #[tauri::command]
 fn set_prefs(
     paths: State<Mutex<AppPaths>>,
     quiet_start: String,
     quiet_end: String,
+    notify_enabled: Option<bool>,
+    late_resend_enabled: Option<bool>,
 ) -> Result<serde_json::Value, String> {
     let s = wb_core::local_time::parse_hhmm(&quiet_start)
         .ok_or_else(|| "免打扰开始时间格式不合法（应为 HH:MM）".to_string())?;
@@ -283,6 +300,23 @@ fn set_prefs(
             &wb_core::local_time::fmt_hhmm(e),
         )
         .map_err(err_string)?;
+        // A16：只写明确传来的项——「不传 = 保持原样」，避免一次改免打扰把通知开关重置。
+        if let Some(v) = notify_enabled {
+            sync_client::state_set(
+                store.conn(),
+                sync_client::keys::BRIEF_NOTIFY,
+                if v { "1" } else { "0" },
+            )
+            .map_err(err_string)?;
+        }
+        if let Some(v) = late_resend_enabled {
+            sync_client::state_set(
+                store.conn(),
+                sync_client::keys::BRIEF_LATE_RESEND,
+                if v { "1" } else { "0" },
+            )
+            .map_err(err_string)?;
+        }
         Ok(prefs_json(store.conn()))
     }
 }
@@ -707,10 +741,19 @@ fn deliver_brief(
         None => brief::notification_text(&b, &decision),
     };
     let quiet = load_prefs(store.conn());
+    let notify_prefs = load_notify_prefs(store.conn());
     let speech = brief::speech_text(&b, &decision);
 
-    let suppressed = brief::notification_suppressed(now_minutes(), quiet);
-    if !suppressed {
+    // A16（需求 8）：通知弹不弹由 `NotifyPlan` 一处判定——
+    // 「未运行→事后补发」缺省关、通知总开关可关、免打扰照旧。
+    // 版本事件走 `plan_version_notification`（补发开关不参与它）。
+    let now_m = now_minutes();
+    let plan = match version_event.as_ref() {
+        Some(_) => brief::plan_version_notification(now_m, quiet, notify_prefs),
+        None => brief::plan_notification(&decision, now_m, quiet, notify_prefs),
+    };
+    let suppressed = !plan.notify && plan.skip == Some(brief::NotifySkip::QuietHours);
+    if plan.notify {
         app.notification()
             .builder()
             .title(&title)
@@ -719,7 +762,7 @@ fn deliver_brief(
             .map_err(|e| format!("系统通知发送失败：{e}"))?;
     }
 
-    // 落盘：无论通知是否被免打扰抑制，晨报本身都已生成并送达（应用内可看），
+    // 落盘：无论通知是否被免打扰 / 开关抑制，晨报本身都已生成并送达（应用内可看），
     // 因此这里写「已送达」。抑制的只是弹窗，不是晨报内容——不静默吞掉。
     // AC-6-5：免打扰下版本事件同样要更新版本记录（不静默丢失）。
     let mut st = read_delivery(paths);
@@ -732,7 +775,19 @@ fn deliver_brief(
         "brief_date": decision.brief_date,
         "verdict": format!("{:?}", decision.verdict),
         "late_minutes": decision.late_minutes,
+        // 旧字段保留（前端已按它隐藏「已弹」提示），语义仍是「免打扰抑制」
         "notification_suppressed": suppressed,
+        // A16：这次到底弹没弹、没弹的原因（snake_case 字符串，界面/日志都能读）
+        "notification_sent": plan.notify,
+        "notification_skip": plan.skip.map(|s| match s {
+            brief::NotifySkip::AlreadyDelivered => "already_delivered",
+            brief::NotifySkip::NotYetDue => "not_yet_due",
+            brief::NotifySkip::Disabled => "disabled",
+            brief::NotifySkip::LateResendOff => "late_resend_off",
+            brief::NotifySkip::QuietHours => "quiet_hours",
+        }),
+        "notify_enabled": notify_prefs.notify_enabled,
+        "late_resend_enabled": notify_prefs.late_resend_enabled,
         "speech": speech,
         "title": title,
         "body": body,
@@ -827,11 +882,11 @@ fn load_intel(paths: &AppPaths) -> intel::IntelState {
     intel::IntelState::load(&paths.data_dir)
 }
 
-/// 采集进行中标志：整轮绝对上限 77.6 分钟（4654s）。算式逐项来自源码常量：
-/// 单请求最坏 140s（40s×3 次 + 5s/15s 退避）；Epoint 单站最坏 300s（前 4 页各拖满
-/// 40s 后成功、第 5 页失败且重试用尽，失败即中止）；真正发请求的 Epoint 站是 14 个
-/// （芜湖/池州 epoint=None，解析期即返回 ParseError，不发请求），14×300s；
-/// 省级主站双请求 2×140s；徽采云 140s；18 站间 17×2s。
+/// 采集进行中标志：只用来做「同一时刻只能跑一轮」的互斥，不承诺整轮时长。
+/// 可算的只有单项最坏值，且都来自源码常量：单请求最坏 140s（40s×3 次 + 5s/15s 退避）；
+/// Epoint 单站最坏 300s（前 4 页各拖满 40s 后成功、第 5 页失败且重试用尽，失败即中止）。
+/// 整轮总时长取决于「当轮开了几个源、每源几页、每页拖不拖满」（v3.6.1 起启用 14 源），
+/// 写死一个总数就会随源站增减变成假话，故此处不写。
 /// 没有它时，用户连点「立即刷新」（或调度线程正好同时到点）会并发跑两轮，
 /// 两轮各自 `IntelState::load` 一份旧快照、各自 `save`，后落盘的一方把前一轮
 /// 刚写好的站点状态与诊断整段覆盖掉——表现为「刷新了一次，另一批结果不见了」。
@@ -890,7 +945,8 @@ fn spawn_intel_run(app: tauri::AppHandle, manual: bool) {
         let mut new_total = 0usize;
         let mut failed = 0usize;
         let mut first = true;
-        // 逐站进度：整轮绝对上限 77.6 分钟（4654s），前端需要知道「跑到第几站」而不是干等一行字。
+        // 逐站进度：整轮总时长不写死（随当轮启用源数变化，v3.6.1 起 14 源），
+        // 前端需要知道「跑到第几站」而不是干等一行字。
         // 首发闸门（v2.2.6）：只跑实测通过的源，与 run_daily_at / wbd intel 同一判定——
         // 壳层此前漏了这一层过滤，9 个未实测源会被静默尝试。
         let total_sites = intel::SITE_REGISTRY
@@ -1091,6 +1147,17 @@ fn intel_set_verdict(
     if v == intel::Relevance::Excluded {
         let project_key = wb_core::intel_store::split_project_key(&key).0.to_string();
         intel::exclude_project(&mut state, &project_key);
+        // A6：项目级排除写审计（操作人/时间/项目键/原因/来源判别位）。
+        // 条目级的 set_verdict 照旧写 overrides——两套记录并存，互不覆盖（A8）。
+        if let Ok(store) = open_store(&paths) {
+            let _ = wb_core::project::record_exclusion(
+                &store,
+                &project_key,
+                wb_core::project::SRC_ANNOUNCEMENT,
+                "标记无关（条目级入口）",
+                "ui",
+            );
+        }
     }
     if !intel::set_verdict(&mut state, &key, v) {
         return Err("条目不存在".to_string());
@@ -1114,6 +1181,291 @@ struct SubsidyFilterArg {
 
 /// 补贴明细一键导出：**按当前筛选条件全量导出，不是只导当前页**（本功能的定义）。
 /// 前端把视图当前筛选序列化成 filters 传入；引擎对整个 CSV 应用筛选后写出 xlsx / csv。
+
+// ─────────── v3.5.4 手动档案转跟踪 + 项目级排除 + 过程 PNG 导出 ───────────
+//
+// 三个面的共同点：校验与落库全在 wb_core::project，壳层只做参数整形、
+// 错误转字符串（带错误码）与数据目录定位——与 wbd CLI / 测试共用同一批函数。
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ManualTrackArg {
+    manual_id: String,
+    project_name: String,
+    buyer: String,
+    area: Option<String>,
+    budget: Option<String>,
+    note: Option<String>,
+    lead_source: Option<String>,
+    expect_method: Option<String>,
+}
+
+/// 手动档案转跟踪：跳过条目级判定，直接建档 + 落一条「手动建档」里程碑。
+/// 幂等：同一 `manualId` 已转跟踪时返回 `already_tracked`（不产生第二条项目/记录）。
+#[tauri::command]
+fn project_create_from_manual(
+    paths: State<Mutex<AppPaths>>,
+    input: ManualTrackArg,
+    year: Option<i32>,
+    actor: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let paths = paths.lock().unwrap();
+    let store = open_store(&paths)?;
+    // 本地自然日：v3.5.4 这里截的是 `now_iso_pub()` 的 **UTC** 日期段，
+    // 北京时间 00:00–07:59 会记成前一天（里程碑归月跟着错）。改用壳的
+    // `today()`（本地时区换算，local_time 模块有穷举单测）。
+    let d = today();
+    let fy = year.unwrap_or(wb_core::FISCAL_YEAR);
+    let today: String = d.to_iso();
+    let input = wb_core::project::ManualTrackInput {
+        manual_id: input.manual_id,
+        project_name: input.project_name,
+        buyer: input.buyer,
+        area: input.area,
+        budget: input.budget,
+        note: input.note,
+        lead_source: input.lead_source,
+        expect_method: input.expect_method,
+    };
+    match wb_core::project::track_manual_project(&store, &input, fy, actor.as_deref().unwrap_or("ui"), &today) {
+        Ok(o) => Ok(serde_json::json!({
+            "outcome": if o.already_tracked { "already_tracked" } else { "created" },
+            "already_tracked": o.already_tracked,
+            "backfilled": o.backfilled,
+            "project": o.project,
+            "note": o.note,
+            "idempotency_key": o.idempotency_key,
+            "dedup_key": o.dedup_key,
+            "fiscal_year": fy,
+        })),
+        Err(e) => Err(e.reason()),
+    }
+}
+
+/// 启动自愈：给「已转跟踪但河流缺建档里程碑」的手动项目补记（v3.5.5）。
+/// 返回补记条数与失败条数，界面首载时调用一次，补到就立刻重读河流。
+#[tauri::command]
+fn project_heal_manual_milestones(
+    paths: State<Mutex<AppPaths>>,
+    actor: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let paths = paths.lock().unwrap();
+    let store = open_store(&paths)?;
+    let d = today();
+    let (realigned, healed, failed) =
+        wb_core::project::heal_manual_milestones(&store, actor.as_deref().unwrap_or("ui"), &d.to_iso())
+            .map_err(err_string)?;
+    Ok(serde_json::json!({
+        "realigned": realigned, "healed": healed, "failed": failed, "today": d.to_iso()
+    }))
+}
+
+/// 情报侧「已转跟踪」映射（manual_id → 跟踪项目 id）。
+#[tauri::command]
+fn manual_track_list(paths: State<Mutex<AppPaths>>) -> Result<serde_json::Value, String> {
+    let paths = paths.lock().unwrap();
+    let store = open_store(&paths)?;
+    let links = wb_core::project::list_manual_tracked(&store).map_err(err_string)?;
+    Ok(serde_json::json!({ "links": links }))
+}
+
+/// 项目级排除登记（写审计：操作人 / 时间 / 项目键 / 原因 / 来源判别位）。
+#[tauri::command]
+fn project_exclusion_record(
+    paths: State<Mutex<AppPaths>>,
+    project_key: String,
+    source_type: String,
+    reason: String,
+    actor: Option<String>,
+    // v3.5.19：界面「标记无关」把该卡名下的公告 URL 一并交上来——单靠键匹配挡不住
+    // 「换了引擎键/聚合键后重抓同一公告」，URL 才是公告的稳定身份（缺省 = 只登记键）。
+    urls: Option<Vec<String>>,
+) -> Result<serde_json::Value, String> {
+    let paths = paths.lock().unwrap();
+    let store = open_store(&paths)?;
+    let row = wb_core::project::record_exclusion(
+        &store,
+        &project_key,
+        &source_type,
+        &reason,
+        actor.as_deref().unwrap_or("ui"),
+    )
+    .map_err(|e| format!("{}|{}", e.code(), e.reason()))?;
+    // 运行期名单同步：公告侧建到 intel_state.json 的排除集合（读取过滤沿用既有链路）
+    let mut state = load_intel(&paths);
+    if row.source_type == wb_core::project::SRC_ANNOUNCEMENT {
+        // v3.5.19：走卡片级登记——键 + 公告 URL 两层一起收（老口径 exclude_project 保留给
+        // 条目级入口与 wbd CLI）。采购人缺失卡的 `n:` 名称键也在这里一并落库。
+        intel::exclude_card(&mut state, &row.project_key, urls.as_deref().unwrap_or(&[]));
+    }
+    state.excluded_projects.insert(row.project_key.clone());
+    state.save(&paths.data_dir);
+    Ok(serde_json::json!({ "outcome": "excluded", "exclusion": row, "urls": state.excluded_urls.get(&row.project_key).map(|s| s.len()).unwrap_or(0) }))
+}
+
+/// 恢复（可恢复）：只置恢复位，不删审计行。
+#[tauri::command]
+fn project_exclusion_restore(
+    paths: State<Mutex<AppPaths>>,
+    project_key: String,
+    reason: Option<String>,
+    actor: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let paths = paths.lock().unwrap();
+    let store = open_store(&paths)?;
+    let n = wb_core::project::restore_exclusion(
+        &store,
+        &project_key,
+        actor.as_deref().unwrap_or("ui"),
+        reason.as_deref().unwrap_or("用户恢复"),
+    )
+    .map_err(|e| format!("{}|{}", e.code(), e.reason()))?;
+    let mut state = load_intel(&paths);
+    let key = project_key.trim().to_string();
+    state.excluded_projects.remove(&key);
+    // v3.5.19：卡片级登记时还落了 `n:` 名称键与公告 URL 抑制表，恢复必须一并清掉——
+    // 否则「恢复」只解开一半，卡仍被 URL / 名称键挡着（用户会以为恢复没生效）。
+    // `k:<采购人>|<项目名>` 与 `k:|<项目名>` 两种聚合键都要解开别名：
+    // exclude_card 对任何 k: 键都写了 `n:<项目名归一>`，只认 `k:|` 会漏掉有采购人的那一半。
+    if let Some(rest) = key.strip_prefix("k:") {
+        if let Some((_, name)) = rest.split_once('|') {
+            state.excluded_projects.remove(&format!("n:{}", name.trim()));
+        }
+    }
+    state.excluded_urls.remove(&key);
+    state.save(&paths.data_dir);
+    Ok(serde_json::json!({ "outcome": "restored", "restored": n, "project_key": project_key }))
+}
+
+/// 排除登记列表（可查）：默认只看生效中的，`includeRestored=true` 连历史一起给。
+#[tauri::command]
+fn project_exclusion_list(
+    paths: State<Mutex<AppPaths>>,
+    include_restored: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let paths = paths.lock().unwrap();
+    let store = open_store(&paths)?;
+    let rows = wb_core::project::list_exclusions(&store, include_restored.unwrap_or(false))
+        .map_err(err_string)?;
+    Ok(serde_json::json!({ "exclusions": rows }))
+}
+
+/// PNG 落盘：前端把栅格化后的 base64 交进来，这里写到 `<数据目录>/exports/`
+/// 并返回**绝对路径**（界面可复制、可直接打开）。A10：不依赖浏览器下载通道。
+#[tauri::command]
+fn project_export_png(
+    paths: State<Mutex<AppPaths>>,
+    file_name: String,
+    png_base64: String,
+    project_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let paths = paths.lock().unwrap();
+    let b64 = png_base64
+        .split_once("base64,")
+        .map(|(_, b)| b.to_string())
+        .unwrap_or_else(|| png_base64.clone());
+    let bytes = b64_decode(&b64)
+        .map_err(|e| format!("E_PNG_B64|PNG base64 解码失败：{e}"))?;
+    let path = wb_core::project::write_png_export(&paths.data_dir, &file_name, &bytes)
+        .map_err(|e| e.reason())?;
+    Ok(serde_json::json!({
+        "path": path.to_string_lossy(),
+        "file_name": file_name,
+        "bytes": bytes.len(),
+        "project_id": project_id,
+    }))
+}
+
+/// 缩略图数据（A14）：只按 `project_attachment.storage_path` 解析，
+/// 且必须落在 `attachments/` 子目录内；不做全盘遍历、不放开路径权限。
+#[tauri::command]
+fn project_attachment_data(
+    paths: State<Mutex<AppPaths>>,
+    note_id: String,
+    attachment_id: String,
+) -> Result<serde_json::Value, String> {
+    let paths = paths.lock().unwrap();
+    let store = open_store(&paths)?;
+    let list = wb_core::project::list_attachments(&store, note_id.trim()).map_err(err_string)?;
+    let Some(att) = list.into_iter().find(|a| a.id == attachment_id) else {
+        return Err("E_ATT_MISSING|附件不在该记录下".to_string());
+    };
+    let rel = att.storage_path.replace('\\', "/");
+    if !rel.starts_with("attachments/") {
+        return Err(format!("E_PATH_OUTSIDE|附件路径不在 attachments 子目录：{rel}"));
+    }
+    let abs = wb_core::project::resolve_within_root(&paths.data_dir, &rel)
+        .map_err(|e| format!("{}|{}", e.code(), e.reason()))?;
+    let ext = att.ext.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        other => return Err(format!("E_ATT_MIME|不支持的图片类型：{other}")),
+    };
+    const MAX: u64 = 8 * 1024 * 1024;
+    let meta = std::fs::metadata(&abs).map_err(|e| format!("E_FILE_MISSING|{e}"))?;
+    if meta.len() > MAX {
+        return Err(format!("E_ATT_TOO_LARGE|附件 {} 字节超过 8MB", meta.len()));
+    }
+    let bytes = std::fs::read(&abs).map_err(|e| format!("E_FILE_READ|{e}"))?;
+    Ok(serde_json::json!({
+        "data_url": format!("data:{mime};base64,{}", b64_encode(&bytes)),
+        "file_name": att.file_name,
+        "mime": mime,
+        "bytes": bytes.len(),
+    }))
+}
+
+// 极小的 base64 编解码（零依赖）：PNG data URL 进出用，不引第三方 crate。
+fn b64_encode(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
+fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
+    fn val(c: u8) -> Option<u8> {
+        match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let mut acc = 0u32;
+    let mut nbits = 0u32;
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    for c in s.trim().bytes() {
+        if c == b'=' || c == b'\n' || c == b'\r' || c == b' ' {
+            continue;
+        }
+        let Some(v) = val(c) else { return Err(format!("非法字符 0x{c:02x}")) };
+        acc = (acc << 6) | v as u32;
+        nbits += 6;
+        if nbits >= 8 {
+            nbits -= 8;
+            out.push(((acc >> nbits) & 0xff) as u8);
+        }
+    }
+    if out.is_empty() {
+        return Err("解码结果为空".to_string());
+    }
+    Ok(out)
+}
+
 // ─────────── v3.4.0 项目跟踪（W2 数据层命令） ───────────
 //
 // 壳层只做参数整形与错误转字符串，全部逻辑在 `wb_core::project`，
@@ -1202,6 +1554,21 @@ fn project_note_delete(paths: State<Mutex<AppPaths>>, id: String, actor: Option<
     let changed = wb_core::project::soft_delete_note(&store, id.trim(), actor.as_deref().unwrap_or("ui"))
         .map_err(err_string)?;
     Ok(serde_json::json!({ "deleted": changed }))
+}
+
+/// v3.5.8（2026-12-19 用户反馈「时间有填写需要修改」）：改一条已有过程记录。
+#[tauri::command]
+fn project_note_update(
+    paths: State<Mutex<AppPaths>>,
+    id: String,
+    draft: wb_core::project::NoteDraft,
+    actor: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let paths = paths.lock().unwrap();
+    let store = open_store(&paths)?;
+    let note = wb_core::project::update_note(&store, id.trim(), &draft, actor.as_deref().unwrap_or("ui"))
+        .map_err(|e| e.reason())?;
+    Ok(serde_json::json!({ "note": note }))
 }
 
 // ── 附件（内容寻址 + sha256 跨记录去重） ──
@@ -1395,6 +1762,26 @@ fn data_dir_path(paths: State<Mutex<AppPaths>>) -> String {
     paths.lock().unwrap().data_dir.to_string_lossy().into_owned()
 }
 
+/// v3.5.17（2026-12-19 用户截图：导出结果条「打开图片 / 打开文件夹」两个按钮都报
+/// 「打开失败：Scoped command argument at position 0 was found, but failed regex
+/// validation ^((mailto:\w+)...」，只有「复制路径」可用）：根因是前端走
+/// `plugin:shell|open`，而 shell 插件的 open 作用域默认只放行 mailto / tel / http(s)
+/// 这类 URL 正则，本地 Windows 路径（`C:\...`）必然被它拒掉。
+/// 这里改用本应用自己的命令：只做「用系统默认程序打开这个已存在的路径」，
+/// 不给任意命令执行能力，也不受插件作用域影响。
+#[tauri::command]
+fn wb_open_path(path: String) -> Result<(), String> {
+    let p = path.trim();
+    if p.is_empty() {
+        return Err("E_OPEN_EMPTY|没有可打开的路径".to_string());
+    }
+    let target = std::path::Path::new(p);
+    if !target.exists() {
+        return Err(format!("E_OPEN_MISS|路径不存在：{p}"));
+    }
+    open::that_detached(target).map_err(|e| format!("E_OPEN|{e}"))
+}
+
 // ── 存量 work_item 一次性迁移向导（预览 → 确认执行） ──
 
 #[tauri::command]
@@ -1469,6 +1856,19 @@ fn intel_leads_get(paths: State<Mutex<AppPaths>>) -> Result<serde_json::Value, S
     let paths = paths.lock().unwrap();
     let store = open_store(&paths)?;
     let mut leads = intel_store::read_leads(&store, None).map_err(err_string)?;
+    // v3.5.19：线索区与项目列表同一口径——标过「无关」的项目/公告，其线索也不再显示。
+    // 否则列表里删干净了、下方线索区还挂着一条，用户看到的仍是「标记无关没生效」。
+    let ex = intel_payload::IntelExclusions::from_state(&load_intel(&paths));
+    leads.retain(|l| {
+        if ex.hits_record(&l.dedup_key, &l.url) {
+            return false;
+        }
+        let agg = wb_core::intel_key::aggregate_key(
+            &l.org,
+            &wb_core::intel_store::project_name_of_pub(&l.title),
+        );
+        !ex.hits_group(&agg)
+    });
     // 与情报条目同序：发布日期倒序，再按首次入库时间倒序
     leads.sort_by(|a, b| b.date.cmp(&a.date).then(b.first_seen.cmp(&a.first_seen)));
     Ok(serde_json::json!({ "leads": leads }))
@@ -1550,7 +1950,7 @@ fn intel_projects_get(
     let paths = paths.lock().unwrap();
     let store = open_store(&paths)?;
     // 2026-11-30 改版：项目级排除名单随读取传入（IntelState 持久化于 intel_state.json）。
-    let excluded = load_intel(&paths).excluded_projects;
+    let excluded = intel_payload::IntelExclusions::from_state(&load_intel(&paths));
     let payload =
         intel_payload::project_list_payload(&store, stage.as_deref(), limit.unwrap_or(0), &excluded)
             .map_err(err_string)?;
@@ -1573,7 +1973,7 @@ fn intel_project_get(
 ) -> Result<serde_json::Value, String> {
     let paths = paths.lock().unwrap();
     let store = open_store(&paths)?;
-    let excluded = load_intel(&paths).excluded_projects;
+    let excluded = intel_payload::IntelExclusions::from_state(&load_intel(&paths));
     match intel_payload::project_detail_payload(&store, key.trim(), &excluded).map_err(err_string)? {
         Some(p) => {
             let mut v = serde_json::to_value(&p).map_err(|e| e.to_string())?;
@@ -1599,7 +1999,7 @@ fn intel_project_get(
 /// 公告侧聚合卡 → 查重/疑似关联用的最小候选信息（引擎键 + 名称 + 采购人 + 编号 + 公告数）。
 /// 2026-11-30 改版：查重/疑似关联候选同样跳过被排除项目（彻底隐藏口径）。
 fn announcement_candidates(store: &Store, paths: &AppPaths) -> Result<Vec<intel_manual::AnnouncementCandidate>, StoreError> {
-    let excluded = load_intel(paths).excluded_projects;
+    let excluded = intel_payload::IntelExclusions::from_state(&load_intel(paths));
     let payload = intel_payload::project_list_payload(store, None, 0, &excluded)?;
     Ok(payload
         .projects
@@ -1658,7 +2058,7 @@ fn manual_project_create(
     };
     // 查重范围 = 引擎已聚合的全部公告项目（与 CLI 不同：CLI 只传手动档案库本身）
     // 2026-11-30 改版：查重候选跳过被排除项目（彻底隐藏口径）。
-    let excluded = load_intel(&paths).excluded_projects;
+    let excluded = intel_payload::IntelExclusions::from_state(&load_intel(&paths));
     let payload = intel_payload::project_list_payload(&store, None, 0, &excluded).map_err(err_string)?;
     let keys: Vec<(String, String)> = payload
         .projects
@@ -1711,6 +2111,15 @@ fn manual_project_list(
             o.insert("merged_into".into(), serde_json::json!(m.merged_into));
         }
         out.push(obj);
+    }
+    // A6：项目级排除后列表隐藏；行仍在库里，恢复后原样回来。
+    let excluded = wb_core::project::active_exclusion_keys(&store).unwrap_or_default();
+    if !excluded.is_empty() {
+        out.retain(|o| {
+            let mid = o.get("manual_id").and_then(|v| v.as_str()).unwrap_or("");
+            let pk = o.get("project_key").and_then(|v| v.as_str()).unwrap_or("");
+            !excluded.iter().any(|k| k == mid || k == pk)
+        });
     }
     Ok(serde_json::json!({ "manuals": out }))
 }
@@ -1805,12 +2214,21 @@ fn manual_project_reopen(
 }
 
 /// 线索动作：confirm（确认）/ reject（忽略，终态）/ todo（转待办，落 work_item 进晨报看板）。
+///
+/// v3.5.21：`todo` 支持两种入参——
+/// - 带 `card`（卡片快照）→ 走 `todo_from_project`，**不要求线索行存在**（用户在卡片上
+///   点「转待办」就是确认），并把项目 / 采购人 / 公告原文写进待办内容；
+/// - 不带 `card` → 仍走线索池通道 `generate_todo`（状态闸门不变）。
+/// `due` / `priority` 现在真的落库（旧版只在提示语里出现，库里是 NULL）。
 #[tauri::command]
 fn intel_lead_act(
     paths: State<Mutex<AppPaths>>,
     action: String,
     key: String,
     owner: Option<String>,
+    due: Option<String>,
+    priority: Option<String>,
+    card: Option<wb_core::lead_todo::CardSnapshot>,
 ) -> Result<serde_json::Value, String> {
     let paths = paths.lock().unwrap();
     let store = open_store(&paths)?;
@@ -1832,13 +2250,75 @@ fn intel_lead_act(
         "todo" => {
             let today_iso = today().to_iso();
             let owner = owner.unwrap_or_else(|| "我".to_string());
-            match intel_store::generate_todo(&store, &key, &today_iso, &owner) {
-                Ok(Ok(t)) => Ok(serde_json::json!({ "action": "todo", "todo": t })),
-                Ok(Err(r)) => Err(format!("未生成待办：{}", r.reason())),
-                Err(e) => Err(err_string(e)),
+            match card {
+                Some(c) => match intel_store::todo_from_project(
+                    &store,
+                    &c,
+                    &today_iso,
+                    &owner,
+                    due.as_deref(),
+                    priority.as_deref(),
+                ) {
+                    Ok(Ok(t)) => {
+                        Ok(serde_json::json!({ "action": "todo", "via": "card", "todo": t }))
+                    }
+                    Ok(Err(r)) => Err(format!("未生成待办：{}", r.reason())),
+                    Err(e) => Err(err_string(e)),
+                },
+                None => {
+                    let mut t = match intel_store::generate_todo(&store, &key, &today_iso, &owner) {
+                        Ok(Ok(t)) => t,
+                        Ok(Err(r)) => return Err(format!("未生成待办：{}", r.reason())),
+                        Err(e) => return Err(err_string(e)),
+                    };
+                    // 表单填的截止 / 优先级带上；不填就保持后端推导值。
+                    if let Some(d) = due.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+                        t.due_date = d.to_string();
+                    }
+                    if let Some(p) = priority.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+                        t.priority = Some(p.to_string());
+                    }
+                    intel_store::refresh_todo_work_item(&store, &t).map_err(err_string)?;
+                    Ok(serde_json::json!({ "action": "todo", "via": "lead", "todo": t }))
+                }
             }
         }
         other => Err(format!("非法动作：{other}（仅支持 confirm / reject / todo）")),
+    }
+}
+
+/// 转跟踪（招标情报卡片，v3.5.21）：建档 + 一条带公告原文的「立项跟踪（招标情报）」里程碑。
+/// 幂等：同一张卡只建一个项目；同名同采购人的旧项目会被认领并补齐财年与里程碑。
+#[tauri::command]
+fn project_create_from_card(
+    paths: State<Mutex<AppPaths>>,
+    card: wb_core::lead_todo::CardSnapshot,
+    year: Option<i32>,
+    actor: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let paths = paths.lock().unwrap();
+    let store = open_store(&paths)?;
+    let d = today();
+    let fy = year.unwrap_or(wb_core::FISCAL_YEAR);
+    match wb_core::project::track_card_project(
+        &store,
+        &card,
+        fy,
+        actor.as_deref().unwrap_or("ui"),
+        &d.to_iso(),
+    ) {
+        Ok(o) => Ok(serde_json::json!({
+            "outcome": if o.already_tracked { "already_tracked" } else { "created" },
+            "already_tracked": o.already_tracked,
+            "backfilled": o.backfilled,
+            "fiscal_year_realigned": o.fiscal_year_realigned,
+            "project": o.project,
+            "note": o.note,
+            "idempotency_key": o.idempotency_key,
+            "dedup_key": o.dedup_key,
+            "fiscal_year": o.fiscal_year,
+        })),
+        Err(e) => Err(e.reason()),
     }
 }
 
@@ -2124,11 +2604,21 @@ pub fn run() {
             project_list,
             project_get,
             project_create,
+            project_create_from_manual,
+            project_create_from_card,
+            project_heal_manual_milestones,
+            manual_track_list,
+            project_exclusion_record,
+            project_exclusion_restore,
+            project_exclusion_list,
+            project_export_png,
+            project_attachment_data,
             project_update,
             project_delete,
             project_notes,
             project_note_create,
             project_note_delete,
+            project_note_update,
             project_attachments,
             project_attach,
             project_reclaim,
@@ -2141,6 +2631,7 @@ pub fn run() {
             // 2026-11-30 改版（用户拍板）：一次性清空现有全部待办，之后待办功能照常可用。
             todo_clear,
             data_dir_path,
+            wb_open_path,
         ])
         // B7：点关闭 = 最小化到托盘，晨报仍从托盘送达；
         // 只有托盘菜单「退出」才真正退出（退出后的补推靠 last_brief.json）。

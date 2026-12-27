@@ -7,7 +7,10 @@
 //!
 //! 四条不可妥协的口径（与 PRD B7 验收条款逐条对应）：
 //! 1. **各端本地时钟**：只在本地 9:00 触发，不依赖服务端或网络（断网照常）；
-//! 2. **迟到补发**：9:00 之后才启动/唤醒，当天晨报未送达就立即补发，并标明「补发」；
+//! 2. **迟到补发**：9:00 之后才启动/唤醒，当天晨报未送达就立即补发，并标明「补发」。
+//!    **2026-12-16 用户拍板改口径（需求 8 / A16）**：该路径缺省**关闭**，
+//!    不再自动弹「补发」通知；晨报本身仍在应用内展示，设置页可重新开启
+//!    （见 `NotifyPrefs { late_resend_enabled }`）；
 //! 3. **周聚合已下线**（2026-11-03 用户拍板「两边都去掉」）：播报与数据两侧整体移除，周一不再附加；
 //! 4. **免打扰**：22:00–8:00 不弹系统通知，但晨报本身不丢，改为应用内提示。
 
@@ -172,6 +175,124 @@ pub fn decide(today: CivilDate, now_minutes: u32, state: &DeliveryState) -> Brie
 /// 系统层要把「未弹通知」如实反映到应用内提示，绝不静默吞掉。
 pub fn notification_suppressed(now_minutes: u32, quiet: QuietHours) -> bool {
     quiet.contains(now_minutes)
+}
+
+// ───────── A16（2026-12-16 需求 8）：晨报通知的两道开关 ─────────
+
+/// 通知偏好（持久化在 sync_state 键值表；缺省值见 `Default`）。
+///
+/// 需求原话：「『应用未运行 → 事后补发』路径默认关闭，不再补发；通知提供
+/// 『关闭 / 不再提示』并持久化到设置，界面保留重新开启入口；晨报数据仍在
+/// 应用内展示，只是不弹通知」。
+///
+/// 注意默认值与历史行为**相反**：`late_resend_enabled` 缺省为 **false**——
+/// 升级后的第一次启动不再把当天晨报当成「补发」弹出来。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotifyPrefs {
+    /// 通知总开关（缺省 **开**）。关掉后不弹任何晨报系统通知。
+    pub notify_enabled: bool,
+    /// 「应用未运行 → 事后补发」路径（缺省 **关**）。
+    pub late_resend_enabled: bool,
+}
+
+impl Default for NotifyPrefs {
+    fn default() -> Self {
+        NotifyPrefs {
+            notify_enabled: true,
+            late_resend_enabled: false,
+        }
+    }
+}
+
+impl NotifyPrefs {
+    /// 从键值表的 `"1"/"0"` 字符串还原；缺失或非法值一律回落 `default` 该字段。
+    pub fn from_flags(notify_enabled: Option<&str>, late_resend_enabled: Option<&str>) -> Self {
+        let d = NotifyPrefs::default();
+        let parse = |v: Option<&str>, fallback: bool| match v.map(str::trim) {
+            Some("1") | Some("true") | Some("on") => true,
+            Some("0") | Some("false") | Some("off") => false,
+            _ => fallback,
+        };
+        NotifyPrefs {
+            notify_enabled: parse(notify_enabled, d.notify_enabled),
+            late_resend_enabled: parse(late_resend_enabled, d.late_resend_enabled),
+        }
+    }
+
+    pub fn notify_flag(&self) -> &'static str {
+        if self.notify_enabled { "1" } else { "0" }
+    }
+
+    pub fn late_resend_flag(&self) -> &'static str {
+        if self.late_resend_enabled { "1" } else { "0" }
+    }
+}
+
+/// 通知被跳过的原因（写进 `brief-delivered` 回执，界面/日志都能直接读）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifySkip {
+    /// 当天已送达，本轮无事可做
+    AlreadyDelivered,
+    /// 未到 9:00
+    NotYetDue,
+    /// 通知总开关关着
+    Disabled,
+    /// 走的是「应用未运行 → 事后补发」路径，而该路径已关闭（缺省即如此）
+    LateResendOff,
+    /// 免打扰窗口内
+    QuietHours,
+}
+
+/// 一次送达计划：要不要弹通知、不弹的话为什么。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotifyPlan {
+    pub notify: bool,
+    pub skip: Option<NotifySkip>,
+}
+
+/// A16 判定：把「该不该送达」「开关」「免打扰」三段合成一个结论。
+///
+/// 顺序刻意如此：先看时间（未到点 / 已送达），再看开关（关掉的通知一条都不弹），
+/// 再看补发路径，最后是免打扰。这样「通知总开关」在**任何**路径上都生效，
+/// 而「补发开关」只影响 DueLate——准点 9:00 的晨报不受它影响。
+pub fn plan_notification(
+    decision: &BriefDecision,
+    now_minutes: u32,
+    quiet: QuietHours,
+    prefs: NotifyPrefs,
+) -> NotifyPlan {
+    match decision.verdict {
+        BriefVerdict::AlreadyDelivered => {
+            return NotifyPlan { notify: false, skip: Some(NotifySkip::AlreadyDelivered) }
+        }
+        BriefVerdict::NotYetDue => {
+            return NotifyPlan { notify: false, skip: Some(NotifySkip::NotYetDue) }
+        }
+        BriefVerdict::Due | BriefVerdict::DueLate => {}
+    }
+    if !prefs.notify_enabled {
+        return NotifyPlan { notify: false, skip: Some(NotifySkip::Disabled) };
+    }
+    if decision.verdict == BriefVerdict::DueLate && !prefs.late_resend_enabled {
+        return NotifyPlan { notify: false, skip: Some(NotifySkip::LateResendOff) };
+    }
+    if notification_suppressed(now_minutes, quiet) {
+        return NotifyPlan { notify: false, skip: Some(NotifySkip::QuietHours) };
+    }
+    NotifyPlan { notify: true, skip: None }
+}
+
+/// FR-6 版本事件的通知计划：版本事件不是「补发」，`late_resend_enabled` 不参与；
+/// 但通知总开关与免打扰照常生效（关掉通知后版本事件也只在应用内可见）。
+pub fn plan_version_notification(now_minutes: u32, quiet: QuietHours, prefs: NotifyPrefs) -> NotifyPlan {
+    if !prefs.notify_enabled {
+        return NotifyPlan { notify: false, skip: Some(NotifySkip::Disabled) };
+    }
+    if notification_suppressed(now_minutes, quiet) {
+        return NotifyPlan { notify: false, skip: Some(NotifySkip::QuietHours) };
+    }
+    NotifyPlan { notify: true, skip: None }
 }
 
 /// 一天里距离下一次 9:00 触发还有多少分钟（用于定时器排程，0 表示就是现在）。
@@ -762,5 +883,97 @@ mod tests {
         let st: DeliveryState = serde_json::from_value(legacy).expect("旧版 JSON 必须可读");
         assert_eq!(st.last_delivered_date.as_deref(), Some("2026-10-27"));
         assert_eq!(st.last_delivered_version, None);
+    }
+
+    // ── A16（需求 8）：晨报通知开关 —— 「补发」默认关、通知可关、二者可组合 ──
+
+    #[test]
+    fn notify_prefs_default_disable_late_resend_only() {
+        // 用户 2026-12-16 拍板：默认只关「应用未运行 → 事后补发」，通知本身仍开。
+        let p = NotifyPrefs::default();
+        assert!(p.notify_enabled, "通知总开关缺省开");
+        assert!(!p.late_resend_enabled, "「未运行→事后补发」缺省关（与历史行为相反）");
+        // 键值表还原：缺键/非法值回落默认，合法值按位生效
+        assert_eq!(NotifyPrefs::from_flags(None, None), p);
+        assert_eq!(NotifyPrefs::from_flags(Some("bogus"), Some("")), p);
+        assert_eq!(
+            NotifyPrefs::from_flags(Some("0"), Some("1")),
+            NotifyPrefs { notify_enabled: false, late_resend_enabled: true }
+        );
+        assert_eq!(p.notify_flag(), "1");
+        assert_eq!(p.late_resend_flag(), "0");
+    }
+
+    #[test]
+    fn due_late_is_not_notified_by_default() {
+        // A16 ①：应用未运行、14:30 才启动 → 判定仍是 DueLate（应用内要展示），
+        // 但默认不弹通知。
+        let d = CivilDate::new(2026, 12, 16);
+        let dec = decide(d, 14 * 60 + 30, &DeliveryState::default());
+        assert_eq!(dec.verdict, BriefVerdict::DueLate, "应用内仍需展示当天晨报");
+        let plan = plan_notification(&dec, 14 * 60 + 30, QuietHours::default(), NotifyPrefs::default());
+        assert!(!plan.notify);
+        assert_eq!(plan.skip, Some(NotifySkip::LateResendOff));
+    }
+
+    #[test]
+    fn late_resend_can_be_reopened() {
+        // A16 ②：设置里重新开启后，补发照旧弹（行为可恢复，不是单向删除）。
+        let d = CivilDate::new(2026, 12, 16);
+        let dec = decide(d, 14 * 60 + 30, &DeliveryState::default());
+        let prefs = NotifyPrefs { notify_enabled: true, late_resend_enabled: true };
+        let plan = plan_notification(&dec, 14 * 60 + 30, QuietHours::default(), prefs);
+        assert!(plan.notify, "重新开启补发后必须恢复弹通知");
+        assert_eq!(plan.skip, None);
+    }
+
+    #[test]
+    fn on_time_brief_still_notifies_under_default_prefs() {
+        // 补发开关只管 DueLate：准点 9:00 的晨报默认照常弹。
+        let d = CivilDate::new(2026, 12, 16);
+        let dec = decide(d, 9 * 60, &DeliveryState::default());
+        assert_eq!(dec.verdict, BriefVerdict::Due);
+        let plan = plan_notification(&dec, 9 * 60, QuietHours::default(), NotifyPrefs::default());
+        assert!(plan.notify);
+    }
+
+    #[test]
+    fn notify_switch_off_suppresses_all_brief_notifications() {
+        // A16 ②：「关闭 / 不再提示」——任何路径都不再弹，补发开不开都无所谓。
+        let d = CivilDate::new(2026, 12, 16);
+        let prefs = NotifyPrefs { notify_enabled: false, late_resend_enabled: true };
+        for now in [9 * 60, 14 * 60] {
+            let dec = decide(d, now, &DeliveryState::default());
+            let plan = plan_notification(&dec, now, QuietHours::default(), prefs);
+            assert!(!plan.notify, "关掉通知后 {} 分仍不得弹", now);
+            assert_eq!(plan.skip, Some(NotifySkip::Disabled));
+        }
+        let vplan = plan_version_notification(10 * 60, QuietHours::default(), prefs);
+        assert!(!vplan.notify, "版本事件也受总开关约束");
+        assert_eq!(vplan.skip, Some(NotifySkip::Disabled));
+    }
+
+    #[test]
+    fn quiet_hours_still_wins_and_never_marks_notified() {
+        let d = CivilDate::new(2026, 12, 16);
+        let prefs = NotifyPrefs { notify_enabled: true, late_resend_enabled: true };
+        let dec = decide(d, 23 * 60, &DeliveryState::default());
+        let plan = plan_notification(&dec, 23 * 60, QuietHours::default(), prefs);
+        assert!(!plan.notify);
+        assert_eq!(plan.skip, Some(NotifySkip::QuietHours));
+        // 未到点 / 已送达：既不是「通知」也不是上面那些开关的锅
+        let early = decide(d, 8 * 60, &DeliveryState::default());
+        assert_eq!(
+            plan_notification(&early, 8 * 60, QuietHours::default(), prefs).skip,
+            Some(NotifySkip::NotYetDue)
+        );
+        let done = decide(CivilDate::new(2026, 12, 16), 15 * 60, &DeliveryState {
+            last_delivered_date: Some("2026-12-16".into()),
+            ..Default::default()
+        });
+        assert_eq!(
+            plan_notification(&done, 15 * 60, QuietHours::default(), prefs).skip,
+            Some(NotifySkip::AlreadyDelivered)
+        );
     }
 }

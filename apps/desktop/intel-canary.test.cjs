@@ -8,7 +8,7 @@
 //      与盘点文档 §三 的口径逐字段断言（词表 / 90 天窗 / 双字段 / 5 页 / rn / 特例站）。
 //   ② 请求体重建：用抽取到的注册表值，在 JS 里按 build_epoint_request 同一语义重建
 //      各站请求体，与文档口径的**期望 JSON** 逐字段 diff。
-//   ③ 活站实测：把重建出的请求体原样 POST 到仍可达的 Epoint 站（六安 / 宿州 / 滁州），
+//   ③ 活站实测：把重建出的请求体原样 POST 到仍可达的 Epoint 站（亳州 / 宿州 / 滁州），
 //      断言 200 + JSON + records 命中。这一层证明「契约 → 请求体 → 真站点」整链路没漂。
 //
 // 产出：测试通过后，如设置了 CANARY_OUT 环境变量，活站证据（URL / 请求体 / 命中数）
@@ -90,8 +90,8 @@ const ENABLED = releaseEnabled();
 
 // ─────────────────────────────────────────────────────────────────────────
 // §2 build_epoint_request 的 JS 同语义重建（与 intel.rs:637 逐字段对齐）
-//   URL：base + prefix + /rest/esinteligentsearch/getFullTextDataNew
-//   （v3.5.4：黄山站旧端点 getFullTextData 已随非皖北站移除，只剩新端点一种形态）
+//   URL：base + prefix + getFullTextDataNew（源码里另有 id==huangshan 走旧端点的分支，
+//   该站已随 2026-12-27「只留皖北」口径移出注册表，分支不可达但保留与源码同形）
 //   body：token "" / pn=page（0 起）/ rn=cfg.rn / sdt / edt / wd / fields "title;content"
 //         / cnum / sort "{'webdate':'0'}" / ssort "title" / cl 500 / terminal "" / condition []
 //         / time null（v2.3.0 修正①：time 必须空，二次过滤会漏）
@@ -99,7 +99,9 @@ const ENABLED = releaseEnabled();
 function buildEpointRequest(spec, wd, start, end, page) {
   const cfg = spec.epoint;
   assert.ok(cfg, 'epoint site');
-  const path = `${cfg.prefix}/rest/esinteligentsearch/getFullTextDataNew`;
+  const path = spec.id === 'huangshan'
+    ? `${cfg.prefix}/rest/esinteligentsearch/getFullTextData`
+    : `${cfg.prefix}/rest/esinteligentsearch/getFullTextDataNew`;
   return {
     url: spec.base + path,
     body: {
@@ -162,9 +164,9 @@ test('W9 · 时间窗：lib.rs 用 add_days(-90) 起、today 止', () => {
   assert.ok(seg.includes('to_iso()'), '窗口日期必须走 to_iso()（yyyy-MM-dd）');
 });
 
-test('W9 · 源站注册表：18 站（只留皖北口径）', () => {
-  // v3.5.4（用户 2026-12-27 要求：源站清单只留皖北 + 加入皖北农场采购搜索）：
-  // 4 省级/全国通道 + 皖北七市交易平台 7 + 皖北七市农业农村局 7 = 18。
+test('W9 · 源站注册表：18 站（皖北 14 + 省级/全国 4，2026-12-27 口径只留皖北）', () => {
+  // 用户 2026-12-27 口径：源站清单只留皖北。非皖北 10 站已整条移除，
+  // 设置页「源站状态」里不再出现——测试必须同时断言「在」与「不在」，否则删站无门禁。
   assert.strictEqual(REGISTRY.length, 18);
   const ids = REGISTRY.map((s) => s.id);
   for (const id of ['ggzy_ah', 'huicaiyun', 'ccgp', 'deal_ggzy',
@@ -172,25 +174,21 @@ test('W9 · 源站注册表：18 站（只留皖北口径）', () => {
     'gov_huaibei', 'gov_bozhou', 'gov_suzhou', 'gov_bengbu', 'gov_fuyang', 'gov_huainan', 'gov_chuzhou']) {
     assert.ok(ids.includes(id), `注册表缺 ${id}`);
   }
-  // 反方向：非皖北地市站与企业官网源必须已移除（用户点名的「池州等非皖北区域」）
-  for (const gone of ['anqing', 'maanshan', 'luan', 'hefei', 'xuancheng', 'wuhu', 'chizhou', 'huangshan', 'tongling', 'pjwnc']) {
-    assert.ok(!ids.includes(gone), `非皖北源 ${gone} 必须已移除`);
+  for (const gone of ['anqing', 'maanshan', 'luan', 'hefei', 'xuancheng', 'wuhu',
+    'chizhou', 'huangshan', 'tongling', 'pjwnc']) {
+    assert.ok(!ids.includes(gone), `非皖北源 ${gone} 必须已从注册表移除（不是隐藏）`);
   }
-  // 农业农村局 7 站必须是 GovAgri 档（农场采购源）
-  assert.strictEqual(REGISTRY.filter((s) => s.tier === 'GovAgri').length, 7, '皖北七市农业农村局农场采购源');
 });
 
-test('W9 · Epoint 特例站逐站参数（§三「各源特殊参数」全表）', () => {
+test('W9 · Epoint 特例站逐站参数（皖北七市：宿州特例 + 滁州/亳州/蚌埠/淮北标准，阜阳/淮南静态栏目块）', () => {
   // 宿州：/XZinteligentsearch + cnum 全串（v3.3.1 修正，旧值是江苏苏州站）
   const sz = byId('suzhou_ah');
   assert.strictEqual(sz.base, 'https://ggzyjy.ahsz.gov.cn');
   assert.strictEqual(sz.epoint.prefix, '/XZinteligentsearch');
   assert.strictEqual(sz.epoint.cnum, '001;002;003;004;005;006;007');
-  // 淮南：double_wrap = true（响应双层包装）
-  assert.strictEqual(byId('huainan').epoint.double_wrap, true);
-  assert.strictEqual(byId('huainan').epoint.prefix, '');
-  // 阜阳：cnum = 001（六安站已随非皖北移除，同形态断言落在阜阳）
-  assert.strictEqual(byId('fuyang').epoint.cnum, '001');
+  // 淮南 / 阜阳：v3.5.26 改走首页静态栏目块（CityHome），不再有 epoint 列表参数
+  assert.strictEqual(byId('huainan').epoint, null, '淮南 CityHome 无 epoint');
+  assert.strictEqual(byId('fuyang').epoint, null, '阜阳 CityHome 无 epoint');
   // 滁州：/inteligentsearchNew
   assert.strictEqual(byId('chuzhou').epoint.prefix, '/inteligentsearchNew');
   // 标准站（亳州/蚌埠/淮北）：EpointCfg::std()
@@ -200,12 +198,13 @@ test('W9 · Epoint 特例站逐站参数（§三「各源特殊参数」全表�
   }
 });
 
-test('W9 · 首发闸门白名单 12 站（皖北 5 交易平台 + 7 农业农村局）', () => {
-  // v3.5.4：清单只留皖北，白名单同步改为实测可用的 5 个交易平台站 + 7 个农场采购源。
-  // 阜阳/淮南交易平台 2026-12-27 实测 502（端点组合全失败），代码保留、暂不开；
-  // 农业农村局 7 站同日逐站实测列表页可解析，全部开启。
-  assert.deepStrictEqual(ENABLED, ['chuzhou', 'bozhou', 'suzhou_ah', 'bengbu', 'huaibei',
-    'gov_huaibei', 'gov_bozhou', 'gov_suzhou', 'gov_bengbu', 'gov_fuyang', 'gov_huainan', 'gov_chuzhou']);
+test('W9 · 首发闸门白名单 14 源（v3.6.1 口径：皖北 7 交易平台 + 7 农业农村局）', () => {
+  assert.deepStrictEqual(ENABLED, [
+    'chuzhou', 'bozhou', 'suzhou_ah', 'bengbu', 'huaibei', 'fuyang', 'huainan',
+    'gov_huaibei', 'gov_bozhou', 'gov_suzhou', 'gov_bengbu', 'gov_fuyang', 'gov_huainan', 'gov_chuzhou',
+  ]);
+  // 白名单成员必须都在注册表里——删站时漏改白名单会让「已接入」虚高
+  for (const id of ENABLED) assert.ok(byId(id), `白名单里的 ${id} 不在注册表`);
 });
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -224,26 +223,31 @@ test('W9 · 标准站请求体逐字段 diff（以亳州为例，90 天窗 + 全
   assert.strictEqual(days, 90);
 });
 
-test('W9 · 特例站请求体逐字段 diff（宿州 / 阜阳 / 滁州）', () => {
+test('W9 · 特例站请求体逐字段 diff（宿州全串 cnum / 滁州独立前缀 / 亳州标准站）', () => {
   const sz = buildEpointRequest(byId('suzhou_ah'), KEYWORD, START_90, toIso(TODAY), 0);
   assert.strictEqual(sz.url, 'https://ggzyjy.ahsz.gov.cn/XZinteligentsearch/rest/esinteligentsearch/getFullTextDataNew');
   assert.strictEqual(sz.body.cnum, '001;002;003;004;005;006;007');
 
-  const fy = buildEpointRequest(byId('fuyang'), KEYWORD, START_90, toIso(TODAY), 3);
-  assert.strictEqual(fy.url, 'https://ggzy.fuyang.gov.cn/inteligentsearch/rest/esinteligentsearch/getFullTextDataNew');
-  assert.strictEqual(fy.body.cnum, '001');
-  assert.strictEqual(fy.body.pn, 3); // pn 随页码（0 起），不是 1 起
-
   const cz = buildEpointRequest(byId('chuzhou'), KEYWORD, START_90, toIso(TODAY), 0);
   assert.strictEqual(cz.url, 'https://ggzy.chuzhou.gov.cn/inteligentsearchNew/rest/esinteligentsearch/getFullTextDataNew');
+  assert.strictEqual(cz.body.cnum, '');
+
+  // pn 随页码（0 起），不是 1 起
+  const bz = buildEpointRequest(byId('bozhou'), KEYWORD, START_90, toIso(TODAY), 3);
+  assert.strictEqual(bz.url, 'https://ggzy.bozhou.gov.cn/inteligentsearch/rest/esinteligentsearch/getFullTextDataNew');
+  assert.strictEqual(bz.body.rn, 15);
+  assert.strictEqual(bz.body.pn, 3);
 });
 
 // ─────────────────────────────────────────────────────────────────────────
 // §3 断言：活站实测（契约 → 重建请求体 → 真站点响应命中）
-//   覆盖三个形态：特例 cnum（阜阳）、独立前缀+全串 cnum（宿州）、独立前缀（滁州）。
+//   覆盖三个形态：标准站（亳州）、独立前缀+全串 cnum（宿州）、独立前缀（滁州）。
 //   这是金丝雀：站点若改了接口/风控，这里先红，先修再合。
 // ─────────────────────────────────────────────────────────────────────────
-const LIVE_SITES = ['suzhou_ah', 'chuzhou', 'huaibei'];
+// 六安（luan）v3.5.27 已移出白名单（REST 改加密请求体，实测「请求数据解密失败」），
+// v3.6.1 起更随「只留皖北」口径整条移出注册表；活站三例取白名单内、接口仍可用的皖北站，
+// 条数保持 3 条，guard-gate.cjs 的 skip 组合判据（SKIP_LIVE=1 且恰 3 条）不变。
+const LIVE_SITES = ['bozhou', 'suzhou_ah', 'chuzhou'];
 const liveEvidence = [];
 
 // SKIP_LIVE 门控（2026-11-25 追加授权，归 W9 PR #9 边界；与 guard-gate.cjs 判据联合对齐）：

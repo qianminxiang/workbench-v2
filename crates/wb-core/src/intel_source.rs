@@ -16,8 +16,8 @@
 //!    因此用 [`SourceKind`] 区分而不是塞进 Epoint 适配器。
 
 use crate::intel::{
-    classify, clean_text, ensure_not_blocked, head_chars, FetchFail, FetchStatus, Http, IntelItem, Relevance, SiteSpec,
-    DIAG_BODY_CHARS, FETCH_TIMEOUT_SECS,
+    classify, clean_text, ensure_not_blocked, head_chars, FetchFail, FetchStatus, Http, IntelItem,
+    Relevance, SiteSpec, DIAG_BODY_CHARS, FETCH_TIMEOUT_SECS,
 };
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -38,9 +38,14 @@ pub enum SourceKind {
     EnterpriseCms,
     /// 招标聚合站（乙方宝一类）：**辅源**，只作初筛，不独立成线索
     AggregatorHtml,
-    /// 皖北七市农业农村局「通知/公示公告」栏目（v3.5.4）：**农场采购**主源。
-    /// 列表页 + 逐条详情正文，按「采购动作词 × 农场主题词」分类，与无人机主题词表无关。
-    GovAgriHtml,
+    /// 地市门户首页栏目块（阜阳、淮南 2025 年改版后一类）：
+    /// 栏目页为前端渲染 / 列表接口带验证码，但**首页栏目块与详情页是纯静态 HTML**，
+    /// 详情地址里自带 `/<YYYYMMDD>/`，故以首页为列表源、按栏目号白名单取条目。
+    CityHome,
+    /// 地市农业农村局「通知公告 / 公示公告」栏目（v3.5.27 新接入 7 站）：
+    /// 服务端渲染列表 + 静态详情页，正文必须逐条进详情取（栏目页只有标题）。
+    /// 与 CityHome 的区别：这里是**栏目页**而不是首页栏目块，无需栏目号白名单。
+    GovAgri,
 }
 
 impl SourceKind {
@@ -57,15 +62,21 @@ impl SourceKind {
     /// Epoint / 池州 / 芜湖的检索接口**本身就回正文**（实测 content 字段 503 字节起），
     /// 不必二次请求；企业官网与聚合站的列表页只有标题，正文要逐条进详情页取。
     pub fn needs_detail_fetch(self) -> bool {
-        matches!(self, SourceKind::EnterpriseCms | SourceKind::AggregatorHtml | SourceKind::GovAgriHtml)
+        matches!(
+            self,
+            SourceKind::EnterpriseCms
+                | SourceKind::AggregatorHtml
+                | SourceKind::CityHome
+                | SourceKind::GovAgri
+        )
     }
 }
 
-/// 站点 id → 源类型。注册表不新增字段，避免与既有 SiteSpec 字面量冲突。
+/// 站点 id → 源类型。注册表不新增字段，避免与既有 20 项 SiteSpec 字面量冲突。
 pub fn kind_of(site_id: &str) -> SourceKind {
-    // v3.5.4：皖北七市农业农村局（gov_huaibei … gov_chuzhou）统一走农场采购适配器
     if site_id.starts_with("gov_") {
-        return SourceKind::GovAgriHtml;
+        // v3.5.27：地市农业农村局公示栏目（gov_huaibei … gov_chuzhou 七站）
+        return SourceKind::GovAgri;
     }
     match site_id {
         "chizhou" => SourceKind::ChizhouJson,
@@ -74,6 +85,8 @@ pub fn kind_of(site_id: &str) -> SourceKind {
         "pjwnc" => SourceKind::EnterpriseCms,
         // 需求①聚合站辅助层
         "yibao" => SourceKind::AggregatorHtml,
+        // 皖北两市 2025 改版站点：栏目页前端渲染 / 列表接口带验证码，改由首页栏目块取条目
+        "fuyang" | "huainan" => SourceKind::CityHome,
         _ => SourceKind::EpointFulltext,
     }
 }
@@ -277,7 +290,14 @@ pub struct ListEntry {
 /// 并用「链接前最近的日期串」补日期（普农列表格式为 `<li><span>2026-11-04</span><a …>标题</a></li>`）。
 /// 不做通用 HTML 解析库依赖：这两类站结构稳定，正则/游标足够，且避免为一个功能引入 html5ever 全栈。
 pub fn parse_list_entries(html: &str, detail_prefix: &str) -> Vec<ListEntry> {
+    parse_list_entries_in(html, detail_prefix, &[])
+}
+
+/// 带栏目白名单的列表解析。`cats` 非空时只保留路径里含 `detail_prefix/<cat>/` 的条目，
+/// 用于阜阳/淮南这类「首页各分区混排」的门户（详见 [`HtmlSourceCfg::cat_prefixes`]）。
+pub fn parse_list_entries_in(html: &str, detail_prefix: &str, cats: &[&str]) -> Vec<ListEntry> {
     let mut out = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
     let mut pos = 0usize;
     while let Some(i) = html[pos..].find(detail_prefix) {
         let start = pos + i;
@@ -286,6 +306,19 @@ pub fn parse_list_entries(html: &str, detail_prefix: &str) -> Vec<ListEntry> {
         let href_end = seg.find('"').unwrap_or(seg.len());
         let href = &seg[..href_end];
         let after = &seg[href_end..];
+        pos = start + href_end;
+        // 同一条公告可能同时出现在首页的多个栏目块里，按详情地址去重，避免库存虚高
+        if seen.iter().any(|s| s == href) {
+            continue;
+        }
+        // 栏目白名单：详情链接必须以 `detail_prefix + 栏目号 + /` 开头
+        if !cats.is_empty() {
+            let rest = &href[detail_prefix.len()..];
+            let matched = cats.iter().any(|c| rest.starts_with(*c) && rest[c.len()..].starts_with('/'));
+            if !matched {
+                continue;
+            }
+        }
         // 标题在 > … </a>
         let title = match (after.find('>'), after.find("</a>")) {
             (Some(gt), Some(lt)) if lt > gt => clean_text(&after[gt + 1..lt]),
@@ -299,18 +332,75 @@ pub fn parse_list_entries(html: &str, detail_prefix: &str) -> Vec<ListEntry> {
             pre_from += 1;
         }
         let pre = &html[pre_from..start];
-        let date = last_date_in(pre).unwrap_or_default();
+        // 地市门户的日期在**链接路径里**（`/20261225/<uuid>.html`），列表页不给 `<span>` 日期，
+        // 故以「链接前的日期」优先、回落「链接里的日期」。
+        let date = last_date_in(pre)
+            .or_else(|| date_from_url(href))
+            .unwrap_or_default();
+        let title = strip_trailing_date(&title);
         if !title.is_empty() {
-            let url = if href.starts_with("http") {
-                href.to_string()
-            } else {
-                href.to_string()
-            };
-            out.push(ListEntry { title, url, date });
+            seen.push(href.to_string());
+            out.push(ListEntry {
+                title,
+                url: href.to_string(),
+                date,
+            });
         }
-        pos = start + href_end;
     }
     out
+}
+
+/// 从详情地址里取日期：`/jyxx/006002/006002003/20261225/<uuid>.html` → `2026-12-25`。
+///
+/// 只在**整段恰好 8 位数字且年份在 2000..=2100** 时返回，避免把栏目号（6/9/12 位）误判成日期。
+pub fn date_from_url(href: &str) -> Option<String> {
+    let b = href.as_bytes();
+    let mut i = 0usize;
+    while i + 9 < b.len() {
+        if b[i] == b'/' && b[i + 9] == b'/' {
+            let seg = &b[i + 1..i + 9];
+            if seg.iter().all(|c| c.is_ascii_digit()) {
+                let y: i32 = std::str::from_utf8(&seg[0..4]).ok()?.parse().ok()?;
+                if (2000..=2100).contains(&y) {
+                    let m = std::str::from_utf8(&seg[4..6]).ok()?;
+                    let d = std::str::from_utf8(&seg[6..8]).ok()?;
+                    let mi: u32 = m.parse().ok()?;
+                    let di: u32 = d.parse().ok()?;
+                    if (1..=12).contains(&mi) && (1..=31).contains(&di) {
+                        return Some(format!("{}-{}-{}", &href[i + 1..i + 5], m, d));
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 去掉标题尾部的日期串（阜阳首页标题形如「…项目招标计划 2026-12-25」）。
+///
+/// 中文标题按字节取尾 10 个可能落在多字节字符中间，必须先判 `is_char_boundary`
+/// 再切片，否则直接 panic（本轮实测踩中）。
+fn strip_trailing_date(title: &str) -> String {
+    let t = title.trim_end();
+    if t.len() < 10 {
+        return title.to_string();
+    }
+    let start = t.len() - 10;
+    if !t.is_char_boundary(start) {
+        return title.to_string();
+    }
+    let cand = &t[start..];
+    let b = cand.as_bytes();
+    let shape_ok = b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit());
+    if shape_ok && date_from_url(&format!("/{}/", cand.replace('-', ""))).is_some() {
+        return t[..start].trim_end().to_string();
+    }
+    title.to_string()
 }
 
 /// 取文本里**最后一个** `YYYY-MM-DD`（列表页日期在链接之前，用最后一个避免抓到页头日期）。
@@ -548,10 +638,18 @@ pub struct HtmlSourceCfg {
     pub site_id: &'static str,
     pub site_name: &'static str,
     pub base: &'static str,
-    /// 公告频道列表页路径（普农：`/content/channel/6038695d2792eea9207b23c7/`）
+    /// 公告频道列表页路径（普农：`/content/channel/6038695d2792eea9207b23c7/`；
+    /// 地市门户用首页：阜阳 `/fuyang/`、淮南 `/`）
     pub list_path: &'static str,
     /// 详情链接前缀（用于列表页定位条目）
     pub detail_prefix: &'static str,
+    /// 条目归属地区（界面「地区」列取这个值；旧版写死「铜陵」只适用普农）
+    pub area: &'static str,
+    /// 栏目号白名单（按详情链接里的路径片段匹配，空表示不过滤）
+    ///
+    /// 阜阳/淮南首页把各交易分区的公告混排在一起，只有白名单内的栏目才是招标/采购公告，
+    /// 不过滤会把产权拍卖、土地出让、中标结果一并拉进来，白耗详情页请求。
+    pub cat_prefixes: &'static [&'static str],
     /// 是否必须进详情页取正文（企业官网/聚合站均为 true）
     pub fetch_detail: bool,
 }
@@ -563,10 +661,215 @@ pub const PJWNC: HtmlSourceCfg = HtmlSourceCfg {
     base: "http://www.pjwnc.com",
     list_path: "/content/channel/6038695d2792eea9207b23c7/",
     detail_prefix: "/content/detail/",
+    area: "铜陵", // 普农位于铜陵市普济圩；源配置固定地区
+    cat_prefixes: &[],
     fetch_detail: true,
 };
 
-/// 抓列表页 → 解析条目 → （可选）逐条进详情取正文 → 两级命中。
+/// 阜阳市公共资源交易平台（2025-09-22 改版后的新域名）。
+///
+/// 实测 2026-12-26：栏目页 `/fuyang/jyxx/006002/transinfogc.html` 只回模板壳，
+/// 列表由 `/fuyang/rest/GgSearchAction/getInfoMationList` 异步取数；首页 `/fuyang/`
+/// 的栏目块是静态 HTML，明细地址形如 `/fuyang/jyxx/006002/006002003/20261225/<uuid>.html`。
+/// 白名单依据首页真实标题统计：006002/006002003 14/14 条含「招标公告」、
+/// 006001/006001002 4/7 条含「招标公告」（政府采购公开招标）、006006/006006001 3/11 条。
+pub const FUYANG_CITY: HtmlSourceCfg = HtmlSourceCfg {
+    site_id: "fuyang",
+    site_name: "阜阳市公共资源交易平台",
+    base: "https://jyzx.fy.gov.cn",
+    list_path: "/fuyang/",
+    detail_prefix: "/fuyang/jyxx/",
+    area: "阜阳",
+    cat_prefixes: &["006002/006002003", "006001/006001002", "006006/006006001"],
+    fetch_detail: true,
+};
+
+/// 淮南市公共资源交易平台（2025-04-30 改版后的新域名）。
+///
+/// 实测 2026-12-26：子栏目页 `/jyxx/012001/012001001/trade_info.html` 回 200 但条目不进 HTML，
+/// 列表接口 `/rest/secaction/getJyxxInfoListYzm` 必须带 YZM/ImgGuid（验证码）；
+/// `/datajson/category<号>.json` 只给栏目结构、不含条目。首页 `/` 的栏目块是静态 HTML，
+/// 明细地址形如 `/jyxx/012002/012002001/012002001001/20261223/<uuid>.html`，详情页 200 可抓
+/// （实测一条「淮南市西部片区排水防涝…竞争性磋商公告」标题取回正常）。
+/// 白名单依据栏目页服务端渲染的栏目名（012001001=招标公告、012002001=招标公告）
+/// 与首页标题统计（012006004 9/77、012007001 7/90 条含「招标/采购公告」）。
+pub const HUAINAN_CITY: HtmlSourceCfg = HtmlSourceCfg {
+    site_id: "huainan",
+    site_name: "淮南市公共资源交易平台",
+    base: "https://jy.ggj.huainan.gov.cn",
+    list_path: "/",
+    detail_prefix: "/jyxx/",
+    area: "淮南",
+    cat_prefixes: &[
+        "012001/012001001", // 工程建设·招标公告
+        "012002/012002001", // 政府采购·招标公告
+        "012006/012006004", // 其它交易·交易公告
+        "012007/012007001", // 小额工程·交易公告
+    ],
+    fetch_detail: true,
+};
+
+/// 皖北七市农业农村局「通知公告 / 公示公告」栏目（v3.5.27，用户 2026-12-26 需求）。
+///
+/// 实地实测（2026-12-26，`nong/listurls.txt` 逐条 200 + 列表页真实条目）：
+/// 栏目页均为服务端渲染 HTML，详情链接形态见各自 `detail_prefix`；
+/// 详情页 200 可取正文（html_to_text 后做两级命中）。
+/// 七市口径与看板 CRM 一致：淮北 / 亳州 / 宿州 / 蚌埠 / 阜阳 / 淮南 / 滁州。
+pub const GOV_HUAIBEI: HtmlSourceCfg = HtmlSourceCfg {
+    site_id: "gov_huaibei",
+    site_name: "淮北市农业农村局·通知公告",
+    base: "https://ny.huaibei.gov.cn",
+    list_path: "/xxfb/tzgg/index.html",
+    detail_prefix: "/xxfb/tzgg/",
+    area: "淮北",
+    cat_prefixes: &[],
+    fetch_detail: true,
+};
+
+pub const GOV_BOZHOU: HtmlSourceCfg = HtmlSourceCfg {
+    site_id: "gov_bozhou",
+    site_name: "亳州市农业农村局·通知公告",
+    base: "https://nyncj.bozhou.gov.cn",
+    list_path: "/Content/showList/3867/page_1.html",
+    detail_prefix: "/Content/show/",
+    area: "亳州",
+    cat_prefixes: &[],
+    fetch_detail: true,
+};
+
+/// **v3.6.1 改址（拼音撞名）**：旧 base `https://nyncj.suzhou.gov.cn` 实测是**江苏苏州市农业农村局**
+/// （标题「公示公告 - 苏州市农业农村局」，25 处「苏州」、0 处「宿州」）。安徽宿州为
+/// `https://nyncj.ahsz.gov.cn`（标题「通知公告_宿州市农业农村局」，29 处「宿州」、0 处「苏州」）。
+pub const GOV_SUZHOU: HtmlSourceCfg = HtmlSourceCfg {
+    site_id: "gov_suzhou",
+    site_name: "宿州市农业农村局·通知公告",
+    base: "https://nyncj.ahsz.gov.cn",
+    list_path: "/tzgg/index.html",
+    detail_prefix: "/tzgg/",
+    area: "宿州",
+    cat_prefixes: &[],
+    fetch_detail: true,
+};
+
+pub const GOV_BENGBU: HtmlSourceCfg = HtmlSourceCfg {
+    site_id: "gov_bengbu",
+    site_name: "蚌埠市农业农村局·通知公告",
+    base: "https://nyncj.bengbu.gov.cn",
+    list_path: "/xwdt/tzgg/index.html",
+    detail_prefix: "/xwdt/tzgg/",
+    area: "蚌埠",
+    cat_prefixes: &[],
+    fetch_detail: true,
+};
+
+pub const GOV_FUYANG: HtmlSourceCfg = HtmlSourceCfg {
+    site_id: "gov_fuyang",
+    site_name: "阜阳市农业农村局·通知公告",
+    base: "https://nync.fy.gov.cn",
+    list_path: "/Content/showList/4759/page_1.html",
+    detail_prefix: "/Content/show/",
+    area: "阜阳",
+    cat_prefixes: &[],
+    fetch_detail: true,
+};
+
+pub const GOV_HUAINAN: HtmlSourceCfg = HtmlSourceCfg {
+    site_id: "gov_huainan",
+    site_name: "淮南市农业农村局·通知公告",
+    base: "https://nyncj.huainan.gov.cn",
+    list_path: "/xwzx/tzgg/index.html",
+    detail_prefix: "/xwzx/tzgg/",
+    area: "淮南",
+    cat_prefixes: &[],
+    fetch_detail: true,
+};
+
+pub const GOV_CHUZHOU: HtmlSourceCfg = HtmlSourceCfg {
+    site_id: "gov_chuzhou",
+    site_name: "滁州市农业农村局·通知公告",
+    base: "https://nyncj.chuzhou.gov.cn",
+    list_path: "/xwdt/tzgg/index.html",
+    detail_prefix: "/xwdt/tzgg/",
+    area: "滁州",
+    cat_prefixes: &[],
+    fetch_detail: true,
+};
+
+/// `gov_*` 站点 id → 抓取配置。未登记的 id 返回 None（调用方按 ParseError 如实上报）。
+pub fn gov_cfg(site_id: &str) -> Option<&'static HtmlSourceCfg> {
+    match site_id {
+        "gov_huaibei" => Some(&GOV_HUAIBEI),
+        "gov_bozhou" => Some(&GOV_BOZHOU),
+        "gov_suzhou" => Some(&GOV_SUZHOU),
+        "gov_bengbu" => Some(&GOV_BENGBU),
+        "gov_fuyang" => Some(&GOV_FUYANG),
+        "gov_huainan" => Some(&GOV_HUAINAN),
+        "gov_chuzhou" => Some(&GOV_CHUZHOU),
+        _ => None,
+    }
+}
+
+/// 地市门户首页栏目块配置（阜阳 / 淮南 2025 改版站）。查表而非 match 里堆 if，
+/// 目的是让新增门户站只改表、不动分派逻辑。
+pub fn city_home_cfg(site_id: &str) -> Option<&'static HtmlSourceCfg> {
+    match site_id {
+        "fuyang" => Some(&FUYANG_CITY),
+        "huainan" => Some(&HUAINAN_CITY),
+        _ => None,
+    }
+}
+
+/// 每日详情正文复核上限（每个源）。
+///
+/// 详细理由：检索接口回的 `content` 是摘要片段（实测 503 字节起），
+/// **正文里才有的主题词 / 排除词**在片段上看不到，会漏采或误采。
+/// 复核按「可疑优先、片段短优先」排序取前 N 条，兼顾判定质量与对目标站的压力。
+pub const DETAIL_VERIFY_CAP: usize = 12;
+
+/// 对既有接口源的条目补抓详情页正文，用全文重跑分类与两级命中。
+///
+/// 只处理「有详情地址且未判排除」的条目；按（可疑优先，正文片段短优先）排序，
+/// 最多取 `cap` 条——这是**成本可控**的落点：片段已经够长且判定为相关的条目不动。
+/// 单条详情失败不改写该条判据，只把它标成 incomplete（与列表解析失败同口径）。
+pub fn verify_bodies(items: &mut [IntelItem], http: &dyn Http, cap: usize) -> usize {
+    let mut cand: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, it)| !it.url.trim().is_empty() && it.relevance != crate::intel::Relevance::Excluded)
+        .map(|(i, _)| i)
+        .collect();
+    cand.sort_by_key(|&i| {
+        let it = &items[i];
+        let suspect_first = if it.relevance == crate::intel::Relevance::Suspect { 0 } else { 1 };
+        (suspect_first, it.body_head.chars().count())
+    });
+    let mut done = 0usize;
+    for i in cand.into_iter().take(cap) {
+        let url = items[i].url.clone();
+        match http.get(&url, Duration::from_secs(FETCH_TIMEOUT_SECS)) {
+            Ok(h) => {
+                let body = html_to_text(&h);
+                if body.trim().is_empty() {
+                    continue;
+                }
+                let (relevance, reasons) = classify(&items[i].title, &body);
+                items[i].relevance = relevance;
+                items[i].reasons = reasons;
+                items[i].body_head = crate::intel::head_chars(&body, 600);
+                // `incomplete` 的语义是「六项必填字段缺任一」，与正文取没取到是两件事，这里不得改写
+                apply_two_stage(&mut items[i], &body);
+                done += 1;
+            }
+            Err(_) => {
+                // 详情取不到只影响该条的判定依据，不改写必填字段缺失标记
+            }
+        }
+    }
+    done
+}
+
+
+/// 抓列表页 → 解析条目 → 逐条进详情取正文 → 两级命中。
 ///
 /// 详情页逐条请求是必要成本：列表页只有标题，而需求②的点就是「标题没有主题词、正文才有」，
 /// 不取正文就无法复核。为控制对目标站的压力，条目数上限与调用方传入的 `max_items` 一致，
@@ -585,7 +888,7 @@ pub fn fetch_html_source(
         .get(&list_url, Duration::from_secs(FETCH_TIMEOUT_SECS))
         .map_err(|e| FetchFail::from_http(&e, &list_url, 1))?;
     ensure_not_blocked(&list_html, &list_url)?;
-    let entries = parse_list_entries(&list_html, cfg.detail_prefix);
+    let entries = parse_list_entries_in(&list_html, cfg.detail_prefix, cfg.cat_prefixes);
     if entries.is_empty() {
         return Err(FetchFail {
             body_head: head_chars(&list_html, DIAG_BODY_CHARS),
@@ -617,7 +920,7 @@ pub fn fetch_html_source(
             site_name: cfg.site_name.to_string(),
             title,
             org: cfg.site_name.to_string(),
-            area: "铜陵".to_string(), // 普农位于铜陵市普济圩；源配置固定地区
+            area: cfg.area.to_string(),
             date: e.date.clone(),
             amount: None,
             url,
@@ -631,294 +934,6 @@ pub fn fetch_html_source(
         };
         apply_two_stage(&mut item, &body);
         items.push(item);
-    }
-    Ok(items)
-}
-
-// ─────────────────────────────────────────────────────────────────────────
-// 皖北七市农业农村局「农场采购」源（v3.5.4）
-// ─────────────────────────────────────────────────────────────────────────
-/// 七站抓取配置：列表页绝对地址 + 详情链接特征串 + 站点根地址 + 所在地市。
-///
-/// 与 `HtmlSourceCfg` 分开的原因：农场采购源是**一类新源**（七个站同一形态），
-/// 且分类口径不是「无人机主题词」而是「采购动作 × 农场主题」，两者混在一个结构里必然漂移。
-#[derive(Debug, Clone, Copy)]
-pub struct GovAgriCfg {
-    pub site_id: &'static str,
-    pub list_url: &'static str,
-    /// 列表页里详情链接的特征串（用于定位条目，顺带滤掉栏目/翻页链接）
-    pub detail_prefix: &'static str,
-    pub base: &'static str,
-    pub area: &'static str,
-}
-
-/// 皖北七市农业农村局栏目（2026-12-27 逐站实测：列表页服务端渲染、含日期与详情链接）。
-pub const GOV_AGRI_SITES: &[GovAgriCfg] = &[
-    GovAgriCfg {
-        site_id: "gov_huaibei",
-        list_url: "https://ny.huaibei.gov.cn/xxfb/tzgg/index.html",
-        detail_prefix: "/xxfb/tzgg/",
-        base: "https://ny.huaibei.gov.cn",
-        area: "淮北",
-    },
-    GovAgriCfg {
-        site_id: "gov_bozhou",
-        list_url: "https://nyncj.bozhou.gov.cn/Content/showList/3867/page_1.html",
-        detail_prefix: "/Content/show/",
-        base: "https://nyncj.bozhou.gov.cn",
-        area: "亳州",
-    },
-    GovAgriCfg {
-        site_id: "gov_suzhou",
-        list_url: "https://nyncj.ahsz.gov.cn/tzgg/index.html",
-        detail_prefix: "/tzgg/",
-        base: "https://nyncj.ahsz.gov.cn",
-        area: "宿州",
-    },
-    GovAgriCfg {
-        site_id: "gov_bengbu",
-        list_url: "https://nyncj.bengbu.gov.cn/xwdt/tzgg/index.html",
-        detail_prefix: "/xwdt/tzgg/",
-        base: "https://nyncj.bengbu.gov.cn",
-        area: "蚌埠",
-    },
-    GovAgriCfg {
-        site_id: "gov_fuyang",
-        list_url: "https://nync.fy.gov.cn/Content/showList/4759/page_1.html",
-        detail_prefix: "/Content/show/",
-        base: "https://nync.fy.gov.cn",
-        area: "阜阳",
-    },
-    GovAgriCfg {
-        site_id: "gov_huainan",
-        list_url: "https://nyncj.huainan.gov.cn/xwzx/tzgg/index.html",
-        detail_prefix: "/xwzx/tzgg/",
-        base: "https://nyncj.huainan.gov.cn",
-        area: "淮南",
-    },
-    GovAgriCfg {
-        site_id: "gov_chuzhou",
-        list_url: "https://nyncj.chuzhou.gov.cn/xwdt/tzgg/index.html",
-        detail_prefix: "/xwdt/tzgg/",
-        base: "https://nyncj.chuzhou.gov.cn",
-        area: "滁州",
-    },
-];
-
-/// 站 id → 农场采购抓取配置。
-pub fn gov_cfg(site_id: &str) -> Option<&'static GovAgriCfg> {
-    GOV_AGRI_SITES.iter().find(|c| c.site_id == site_id)
-}
-
-/// 每站最多进详情页取正文的条数（控制对政府站的压力；列表候选通常 5~15 条）。
-pub const MAX_GOV_DETAIL_FETCH: usize = 12;
-
-/// 采购动作词：标题或正文出现即视为「采购类」公告。
-/// 词表来自 2026-12-26 七站列表页抽样（`nong/w7.py`）与 2026-12-27 逐站复核。
-pub const PROCURE_WORDS: &[&str] = &[
-    "招标", "采购", "磋商", "询价", "竞谈", "谈判", "邀标", "中标", "成交", "遴选", "比选", "招标代理",
-    "代理机构", "招租", "招商", "标段", "评标", "投标", "框架协议", "协议供货", "竞争性", "征集",
-];
-
-/// 农场/农业主题词：判断「这条采购是不是农口的」。
-pub const FARM_WORDS: &[&str] = &[
-    "农机", "无人机", "植保", "飞防", "拖拉机", "收割机", "播种机", "插秧机", "育秧", "烘干", "灌溉",
-    "喷灌", "高标准农田", "农田建设", "农田水利", "农资", "种子", "化肥", "农药", "兽药", "疫苗", "饲料",
-    "温室", "大棚", "养殖", "水产", "冷链", "仓储", "社会化服务", "统防统治", "秸秆", "综合农事",
-    "土地整治", "耕地", "土壤", "农业机械", "设施农业", "畜禽", "屠宰", "农业保险", "产业园",
-];
-
-/// 人事/表彰词：出现即排除，避免「职称评审通过人员名单」这类公告混进采购线索。
-pub const FARM_HR_WORDS: &[&str] = &["职称", "先进个人", "先进集体", "表彰", "任免", "拟聘", "公务员", "评审通过", "获奖名单"];
-
-fn words_hit(words: &[&str], hay: &str) -> Vec<String> {
-    words.iter().copied().filter(|w| hay.contains(w)).map(|w| w.to_string()).collect()
-}
-
-/// 农场采购分类（与无人机主题词表 `classify` 完全独立的第二套口径）。
-///
-/// 判定顺序：人事/表彰 → 排除；「采购动作 + 农场主题」→ 相关；只有采购 → 疑似；
-/// 只有农场主题 → 疑似（是行业动态、不一定是采购）；都没有 → 排除。
-pub fn classify_farm_procure(title: &str, body: &str) -> (Relevance, Vec<String>) {
-    let mut reasons = Vec::new();
-    let hr = words_hit(FARM_HR_WORDS, title);
-    if !hr.is_empty() {
-        reasons.push(format!("人事/表彰类（不进采购线索）:{}", hr.join("、")));
-        return (Relevance::Excluded, reasons);
-    }
-    let full = format!("{}{}", title, body);
-    let p_title = words_hit(PROCURE_WORDS, title);
-    let f_title = words_hit(FARM_WORDS, title);
-    let p_body = words_hit(PROCURE_WORDS, &body);
-    let f_body = words_hit(FARM_WORDS, &body);
-    let farm = !f_title.is_empty() || !f_body.is_empty();
-    let procure = !p_title.is_empty() || !p_body.is_empty();
-
-    let mut note = |tag: &str, ws: &[String]| {
-        if !ws.is_empty() {
-            let show: Vec<String> = ws.iter().take(6).cloned().collect();
-            reasons.push(format!("{}:{}", tag, show.join("、")));
-        }
-    };
-    if !p_title.is_empty() && farm {
-        note("标题采购词", &p_title);
-        note("农场主题词", &f_title);
-        note("正文农场词", &f_body);
-        return (Relevance::Core, reasons);
-    }
-    if p_title.is_empty() && !f_title.is_empty() && !p_body.is_empty() {
-        note("标题农场词", &f_title);
-        note("正文采购词", &p_body);
-        return (Relevance::Core, reasons);
-    }
-    if procure && !farm {
-        note("采购词", &p_title);
-        note("正文采购词", &p_body);
-        reasons.push("采购类但未识别农场主题词，待人工改判".into());
-        return (Relevance::Suspect, reasons);
-    }
-    if farm {
-        note("农场主题词", &f_title);
-        note("正文农场词", &f_body);
-        reasons.push("农口公告但未见采购动作词，待人工改判".into());
-        return (Relevance::Suspect, reasons);
-    }
-    reasons.push("既无采购动作词也无农场主题词".into());
-    (Relevance::Excluded, reasons)
-}
-
-/// 列表页 → 条目（标题 + 绝对详情地址 + 日期）。
-///
-/// 与 `parse_list_entries` 的差别：政府站列表里混着栏目链接（`showList/…`、`index.html`、
-/// 分页 `list_2.shtml`），必须显式滤掉；日期可能排在链接前（`<span>日期</span><a>`）
-/// 也可能排在链接后（`<a>标题</a><span>日期</span>`），两边都试。
-pub fn parse_gov_entries(html: &str, cfg: &GovAgriCfg) -> Vec<ListEntry> {
-    let mut out: Vec<ListEntry> = Vec::new();
-    let mut pos = 0usize;
-    while let Some(i) = html[pos..].find(cfg.detail_prefix) {
-        let start = pos + i;
-        let seg = &html[start..];
-        let href_end = match seg.find('"') {
-            Some(x) => x,
-            None => break,
-        };
-        let href = seg[..href_end].to_string();
-        let after = &seg[href_end..];
-        let title = match (after.find('>'), after.find("</a>")) {
-            (Some(gt), Some(lt)) if lt > gt => clean_text(&after[gt + 1..lt]),
-            _ => String::new(),
-        };
-        let is_nav = href.contains("index")
-            || href.contains("showList")
-            || href.contains("page_")
-            || href.contains("list.")
-            || href.ends_with('/');
-        // 日期①：链接前 200 字符内最后一个 YYYY-MM-DD（char boundary 回退，防多字节切片 panic）
-        let mut pre_from = start.saturating_sub(200);
-        while pre_from < start && !html.is_char_boundary(pre_from) {
-            pre_from += 1;
-        }
-        let date_pre = last_date_in(&html[pre_from..start]);
-        // 日期②：`</a>` 之后 160 字符内（部分站日期排在标题后面）
-        let date_post = after.find("</a>").and_then(|lt| {
-            let abs = start + href_end + lt + 4;
-            let mut to = (abs + 160).min(html.len());
-            while to > abs && !html.is_char_boundary(to) {
-                to -= 1;
-            }
-            last_date_in(&html[abs..to])
-        });
-        let date = date_pre.or(date_post).unwrap_or_default();
-        let url = if href.starts_with("http") {
-            href.clone()
-        } else if href.starts_with('/') {
-            format!("{}{}", cfg.base, href)
-        } else {
-            format!("{}/{}", cfg.base, href)
-        };
-        let tlen = title.chars().count();
-        if !is_nav && (8..=100).contains(&tlen) && !out.iter().any(|x| x.url == url) {
-            out.push(ListEntry { title, url, date });
-        }
-        pos = start + href_end.max(1);
-    }
-    out
-}
-
-/// 农场采购源抓取：列表页 → 候选条目 → （限条数）详情正文 → 分类 → 入库条目。
-///
-/// 与无人机源的区别：**不再用 `apply_two_stage`**，改用 [`classify_farm_procure`]——
-/// 农场采购的判定是「采购动作 × 农场主题」，与「无人机主题词 7 个」是两套口径。
-pub fn fetch_gov_agri(
-    spec: &SiteSpec,
-    http: &dyn Http,
-    start: &str,
-    end: &str,
-    today: &str,
-    max_items: usize,
-) -> Result<Vec<IntelItem>, FetchFail> {
-    let cfg = gov_cfg(spec.id)
-        .ok_or_else(|| FetchFail::local(FetchStatus::ParseError, "该站未登记农场采购抓取配置"))?;
-    let list_html = http
-        .get(cfg.list_url, Duration::from_secs(FETCH_TIMEOUT_SECS))
-        .map_err(|e| FetchFail::from_http(&e, cfg.list_url, 1))?;
-    ensure_not_blocked(&list_html, cfg.list_url)?;
-    let entries = parse_gov_entries(&list_html, cfg);
-    if entries.is_empty() {
-        return Err(FetchFail {
-            body_head: head_chars(&list_html, DIAG_BODY_CHARS),
-            ..FetchFail::local(FetchStatus::ParseError, "列表页未解析到公告条目（站点结构可能变更）")
-        });
-    }
-    let mut items = Vec::new();
-    let mut detail_budget = MAX_GOV_DETAIL_FETCH;
-    for e in entries {
-        // 日期窗过滤：无日期的条目保留（incomplete 如实标出），有日期的按窗裁
-        if !e.date.is_empty() {
-            if !start.is_empty() && e.date.as_str() < start {
-                continue;
-            }
-            if !end.is_empty() && e.date.as_str() > end {
-                continue;
-            }
-        }
-        let candidate = PROCURE_WORDS.iter().any(|w| e.title.contains(w))
-            || FARM_WORDS.iter().any(|w| e.title.contains(w));
-        let body = if candidate && detail_budget > 0 {
-            detail_budget -= 1;
-            match http.get(&e.url, Duration::from_secs(FETCH_TIMEOUT_SECS)) {
-                Ok(h) => html_to_text(&h),
-                // 单条详情失败不拖垮整源：正文留空、该条标 incomplete
-                Err(_) => String::new(),
-            }
-        } else {
-            String::new()
-        };
-        let (relevance, reasons) = classify_farm_procure(&e.title, &body);
-        if relevance == Relevance::Excluded {
-            continue;
-        }
-        items.push(IntelItem {
-            key: format!("{}|{}", spec.id, e.url.trim()),
-            site_id: spec.id.to_string(),
-            site_name: spec.name.to_string(),
-            title: e.title.clone(),
-            org: format!("{}市农业农村局", cfg.area),
-            area: cfg.area.to_string(),
-            date: e.date.clone(),
-            amount: None,
-            url: e.url.clone(),
-            relevance,
-            reasons,
-            incomplete: e.date.is_empty() || body.is_empty(),
-            manual_verdict: false,
-            first_seen: today.to_string(),
-            body_head: crate::intel::head_chars(&body, 600),
-            native_code: None,
-        });
-        if items.len() >= max_items {
-            break;
-        }
     }
     Ok(items)
 }
@@ -953,23 +968,35 @@ pub fn fetch_by_kind(
             ensure_not_blocked(&resp, &url)?;
             parse_wuhu(spec, &resp, today)
         }
-        SourceKind::EnterpriseCms | SourceKind::AggregatorHtml => {
+        SourceKind::EnterpriseCms | SourceKind::AggregatorHtml | SourceKind::CityHome | SourceKind::GovAgri => {
             // HTML 源在 site 注册表里没有条目时，用内置配置兜底
-            let cfg = if kind_of(spec.id) == SourceKind::EnterpriseCms {
-                PJWNC
-            } else {
-                HtmlSourceCfg {
+            let cfg = match kind_of(spec.id) {
+                SourceKind::EnterpriseCms => PJWNC,
+                SourceKind::CityHome => *city_home_cfg(spec.id).ok_or_else(|| {
+                    FetchFail::local(
+                        FetchStatus::ParseError,
+                        "未知地市门户源（无首页栏目抓取配置）",
+                    )
+                })?,
+                SourceKind::GovAgri => *gov_cfg(spec.id).ok_or_else(|| {
+                    FetchFail::local(
+                        FetchStatus::ParseError,
+                        "未登记的农业农村局公示源（无栏目抓取配置）",
+                    )
+                })?,
+                _ => HtmlSourceCfg {
                     site_id: "yibao",
                     site_name: spec.name,
                     base: spec.base,
                     list_path: "/",
                     detail_prefix: "/detail/",
+                    area: "",
+                    cat_prefixes: &[],
                     fetch_detail: true,
-                }
+                },
             };
             fetch_html_source(&cfg, http, wd, start, end, today, 20)
         }
-        SourceKind::GovAgriHtml => fetch_gov_agri(spec, http, start, end, today, 40),
         SourceKind::EpointFulltext => Err(FetchFail::local(
             FetchStatus::ParseError,
             "Epoint 源由 intel::fetch_epoint 处理（本分派不接管）",
@@ -1205,5 +1232,182 @@ mod tests {
         assert!(!it.reasons.iter().any(|r| r.contains("航拍")), "script 内文字不应参与判定: {:?}", it.reasons);
         // 列表一次 + 详情一次
         assert_eq!(http.calls.borrow().len(), 2);
+        // 地区取自源配置，不再写死
+        assert_eq!(it.area, "铜陵");
+    }
+
+    // ── 地市门户首页栏目块（阜阳 / 淮南，v3.5.26）──
+    /// 日期只认「整段 8 位数字」的路径段，栏目号（6/9/12 位）不得被当成日期。
+    #[test]
+    fn date_from_url_reads_dated_segment_only() {
+        assert_eq!(
+            date_from_url("/fuyang/jyxx/006002/006002003/20261225/abc.html").as_deref(),
+            Some("2026-12-25")
+        );
+        assert_eq!(
+            date_from_url("/jyxx/012002/012002001/012002001001/20261223/x.html").as_deref(),
+            Some("2026-12-23")
+        );
+        assert_eq!(date_from_url("/fuyang/jyxx/006002/006002003/transinfogc.html"), None);
+    }
+
+    /// 阜阳首页：白名单外的产权拍卖、栏目页入口都不该进采集，标题尾部日期要去掉。
+    #[test]
+    fn fuyang_home_respects_category_whitelist() {
+        let home = r#"
+          <ul class="news">
+            <li><a href="/fuyang/jyxx/006002/006002003/20261225/63898cdf-ae7c-4c6a-a328-f515c9f6c958.html">临泉县城南应急加压泵站及配套管网供水工程监理招标公告 2026-12-25</a></li>
+            <li><a href="/fuyang/jyxx/006003/006003001/20261225/aaaa0000-0000-0000-0000-000000000001.html">某厂房租赁权网络拍租公告 2026-12-25</a></li>
+            <li><a href="/fuyang/jyxx/006002/transinfogc.html">工程建设</a></li>
+          </ul>"#;
+        let got = parse_list_entries_in(home, FUYANG_CITY.detail_prefix, FUYANG_CITY.cat_prefixes);
+        assert_eq!(got.len(), 1, "只应收白名单栏目内的条目: {:?}", got);
+        assert_eq!(got[0].date, "2026-12-25", "日期应取自链接里的 /YYYYMMDD/");
+        assert!(got[0].title.ends_with("招标公告"), "标题尾部日期应去掉: {}", got[0].title);
+        assert!(got[0].url.starts_with("/fuyang/jyxx/006002/006002003/"));
+    }
+
+    /// 淮南首页是三层栏目号（6/9/12 位），白名单按前两级匹配；同一条公告重复出现要按地址去重。
+    #[test]
+    fn huainan_home_matches_three_level_paths_and_dedupes() {
+        let home = r#"
+          <a href="/jyxx/012001/012001001/012001001001/20261215/bbbb0000-0000-0000-0000-000000000002.html">[正在招标]大通区城市北部片区排水防涝工程EPC总承包项目招标公告（第1次）</a>
+          <a href="/jyxx/012003/012003001/20261225/cccc0000-0000-0000-0000-000000000003.html">原淮南市纺织厂淮纺医院主楼房产五年租赁权交易公告</a>
+          <a href="/jyxx/012001/012001001/012001001001/20261215/bbbb0000-0000-0000-0000-000000000002.html">[正在招标]大通区城市北部片区排水防涝工程EPC总承包项目招标公告（第1次）</a>"#;
+        let got = parse_list_entries_in(home, HUAINAN_CITY.detail_prefix, HUAINAN_CITY.cat_prefixes);
+        assert_eq!(got.len(), 1, "白名单外栏目剔除 + 重复地址去重: {:?}", got);
+        assert_eq!(got[0].date, "2026-12-15");
+        assert!(
+            got[0].title.starts_with("[正在招标]"),
+            "站点标题前缀原样保留: {}",
+            got[0].title
+        );
+    }
+
+    /// 实网验证（不进常规回归）：`cargo test -p wb-core --offline live_city_home -- --ignored --nocapture`
+    ///
+    /// 目的：确认首页栏目块 → 详情页 → 条目的整条链路在真实站点上取得到东西，
+    /// 而不是只在夹具上成立。抓取结果按白名单栏目、日期、地区三项核对。
+    #[test]
+    #[ignore]
+    fn live_city_home_fetch_returns_items() {
+        let http = crate::intel::UreqFetcher;
+        for cfg in [FUYANG_CITY, HUAINAN_CITY] {
+            let items = fetch_html_source(&cfg, &http, "无人机", "", "", "2026-12-26", 5)
+                .unwrap_or_else(|e| panic!("{} 抓取失败：{:?}", cfg.site_id, e));
+            assert!(!items.is_empty(), "{} 未取到任何条目", cfg.site_id);
+            for it in &items {
+                assert_eq!(it.area, cfg.area, "地区应取自源配置");
+                assert!(!it.date.is_empty(), "日期缺失：{}", it.url);
+                assert!(
+                    cfg.cat_prefixes
+                        .iter()
+                        .any(|c| it.url.contains(&format!("{}{}/", cfg.detail_prefix, c))),
+                    "混入白名单外栏目：{}",
+                    it.url
+                );
+            }
+            println!(
+                "{} → {} 条；首条：[{}] {}",
+                cfg.site_id,
+                items.len(),
+                items[0].date,
+                items[0].title
+            );
+        }
+    }
+
+    /// v3.5.27：皖北七市农业农村局公示源（gov_*）必须逐站登记，且被判为 GovAgri。
+    #[test]
+    fn gov_agri_cfgs_are_registered_and_typed() {
+        for id in [
+            "gov_huaibei", "gov_bozhou", "gov_suzhou", "gov_bengbu", "gov_fuyang", "gov_huainan",
+            "gov_chuzhou",
+        ] {
+            let cfg = gov_cfg(id).unwrap_or_else(|| panic!("{} 未登记抓取配置", id));
+            assert_eq!(cfg.site_id, id);
+            assert!(cfg.fetch_detail, "{} 必须进详情取正文", id);
+            assert!(cfg.list_path.starts_with('/'), "{} 列表路径必须是站内绝对路径", id);
+            assert!(kind_of(id) == SourceKind::GovAgri, "{} 应判为 GovAgri", id);
+            assert!(SourceKind::GovAgri.is_primary(), "公示栏目是公告首发方，归主源");
+        }
+        assert!(gov_cfg("gov_not_exist").is_none(), "未登记 id 必须返回 None，不得兜底成别的站");
+        // 非 gov_ 前缀的老站不受影响（gt 兜底不得被新分支抢走）
+        assert!(kind_of("pjwnc") == SourceKind::EnterpriseCms);
+        assert!(kind_of("luan") == SourceKind::EpointFulltext);
+    }
+
+    /// 淮北列表页：条目链接是绝对地址，标题与日期都取得到（2026-12-26 实页结构）。
+    #[test]
+    fn gov_huaibei_list_parses_absolute_links() {
+        let list = r#"<ul><li><span>2026-12-24</span><a href="https://ny.huaibei.gov.cn/xxfb/tzgg/58067760.html">关于2026年度农机购置与应用补贴资金分配结果的公示</a></li>
+                      <li><span>2026-12-20</span><a href="https://ny.huaibei.gov.cn/xxfb/tzgg/58064758.html">关于印发小麦春季田管技术意见的通知</a></li></ul>"#;
+        let entries = parse_list_entries_in(list, "/xxfb/tzgg/", &[]);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].date, "2026-12-24");
+        assert!(entries[0].title.contains("农机购置与应用补贴"));
+        assert_eq!(entries[0].url, "/xxfb/tzgg/58067760.html", "绝对链接按前缀截成站内相对路径，拼基址时不会重复主机");
+    }
+
+    /// 详情正文复核：可疑条目补抓详情后按全文重判，正文命中可升级为相关。
+    #[test]
+    fn verify_bodies_upgrades_suspect_by_detail_text() {
+        struct DetailHttp;
+        impl Http for DetailHttp {
+            fn post_json(&self, _u: &str, _b: &str, _t: Duration) -> Result<String, HttpErr> {
+                Err(HttpErr::Status(404, String::new()))
+            }
+            fn get(&self, u: &str, _t: Duration) -> Result<String, HttpErr> {
+                if u.contains("ok") {
+                    Ok("<div class=\"content\"><p>本项目采购植保无人机4台，用于小麦一喷三防作业，预算28万元。</p></div>".into())
+                } else {
+                    Err(crate::intel::HttpErr::Status(500, String::new()))
+                }
+            }
+        }
+        let mut items = vec![
+            IntelItem {
+                key: "gov_huaibei|https://x/ok".into(),
+                site_id: "gov_huaibei".into(),
+                site_name: "淮北市农业农村局·通知公告".into(),
+                title: "关于2026年农机化项目资金分配的公示".into(),
+                org: "淮北市农业农村局".into(),
+                area: "淮北".into(),
+                date: "2026-12-24".into(),
+                amount: None,
+                url: "https://x/ok".into(),
+                relevance: Relevance::Suspect,
+                reasons: vec![],
+                incomplete: false,
+                manual_verdict: false,
+                first_seen: "2026-12-26".into(),
+                body_head: String::new(),
+                native_code: None,
+            },
+            IntelItem {
+                key: "gov_huaibei|https://x/fail".into(),
+                site_id: "gov_huaibei".into(),
+                site_name: "淮北市农业农村局·通知公告".into(),
+                title: "关于印发田管技术意见的通知".into(),
+                org: "淮北市农业农村局".into(),
+                area: "淮北".into(),
+                date: "2026-12-20".into(),
+                amount: None,
+                url: "https://x/fail".into(),
+                relevance: Relevance::Suspect,
+                reasons: vec![],
+                incomplete: false,
+                manual_verdict: false,
+                first_seen: "2026-12-26".into(),
+                body_head: "短片段".into(),
+                native_code: None,
+            },
+        ];
+        let done = verify_bodies(&mut items, &DetailHttp, DETAIL_VERIFY_CAP);
+        assert_eq!(done, 1, "只有一条详情可取");
+        assert_eq!(items[0].relevance, Relevance::Core, "正文命中应升级: {:?}", items[0].reasons);
+        assert!(items[0].body_head.contains("植保无人机"), "body_head 应换成正文全文摘要");
+        assert!(items[1].relevance == Relevance::Suspect, "详情取不到的条目不得被臆造成相关");
+        assert!(items[1].body_head.contains("短片段"), "失败条目的原片段不得被清空");
     }
 }

@@ -1,12 +1,12 @@
 [package]
 name = "wb-desktop"
-version = "3.6.0"
+version = "3.6.1"
 edition = "2021"
 description = "综合工作台 v2.1 桌面壳（Tauri 2，单机版）"
 
 [lib]
 name = "wb_desktop"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]  # Windows 构建收窄：cdylib/staticlib 仅供移动端，mingw 对其生成>6.5万导出会触发16位序号上限
 
 # E2E-only feature：自动更新端到端验证的驱动（src/e2e.rs）。
 # 默认关闭，发布流水线 `cargo tauri build` 不打开它，因此 Release 资产里
@@ -30,6 +30,8 @@ tauri-plugin-updater = "2"
 tauri-plugin-single-instance = "2"
 # v2.2.1 设置页导入：接原生文件选择器（用户手填路径点导入「无法拉起」）
 tauri-plugin-dialog = "2"
+# v3.5.17：打开导出文件/目录用系统默认程序（不再走 shell 插件，见 lib.rs wb_open_path）
+open = "5"
 # v2.1 B7①：today()/now_minutes() 取本机时区偏移（换算本身在 wb-core::local_time）
 chrono = "0.4"
 serde = { version = "1", features = ["derive"] }

@@ -963,10 +963,14 @@ tr:hover td { background: color-mix(in srgb, var(--bg-card) 94%, var(--border-de
 }
 .ip-left-tools {
   display: flex; align-items: center; gap: 8px;
+  flex-wrap: wrap;            /* 窄栏内按控件整体换行，禁止把中文挤成竖排 */
+  row-gap: 6px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--ip-divider);
   flex: none;
 }
+.ip-left-tools > * { white-space: nowrap; flex-shrink: 0; min-width: 0; }
+.ip-left-tools > span[style*="flex:1"] { flex: 1 1 0; min-width: 0; }
 .ip-left-body { overflow-y: auto; padding: 8px; flex: 1; min-height: 0; }
 .ip-right { min-width: 0; }
 
@@ -1169,6 +1173,7 @@ tr:hover td { background: color-mix(in srgb, var(--bg-card) 94%, var(--border-de
 }
 .ip-btn {
   font: inherit; font-size: 13px; line-height: 1;
+  white-space: nowrap;        /* 按钮文案永不逐字换行 */
   padding: 8px 14px; border-radius: 4px; cursor: pointer;
   border: 1px solid var(--ip-primary-action);
   background: var(--ip-primary-action);        /* 主按钮实心 #2174E1 */
@@ -1276,6 +1281,8 @@ tr:hover td { background: color-mix(in srgb, var(--bg-card) 94%, var(--border-de
 .pv-head h2 { font-size: 20px; font-weight: 700; margin: 0; color: var(--text-1); }
 .pv-brief { font-size: var(--fs-mini); color: var(--text-3); margin: 2px 0 0; }
 .pv-head .pv-new { margin-left: auto; flex-shrink: 0; }
+/* v3.5.7：记录过程常驻入口（原先只有河流空态 / 抽屉底部才有，河流有记录后找不到入口） */
+.pv-head .pv-record-top { margin-left: auto; flex-shrink: 0; }
 
 /* ── 筛选条（§3.1：状态 + 地区 + 关键词，无板块维度） ── */
 .pv-filter { display: flex; gap: var(--sp-2); align-items: center; margin-bottom: var(--sp-3); flex-wrap: wrap; }
@@ -1377,22 +1384,91 @@ tr:hover td { background: color-mix(in srgb, var(--bg-card) 94%, var(--border-de
 .pv-none { font-size: var(--fs-body); color: var(--text-3); padding: var(--sp-3) 0; }
 .pv-none-act { margin-top: var(--sp-2); }
 
-/* ── 时间线（§5.2：竖线 2px + 节点 10px，occurred_at 升序） ── */
-.pv-tl { position: relative; display: flex; flex-direction: column; gap: var(--sp-4); padding-left: 18px; }
+/* ── 时间线（§5.2：竖线 2px + 节点，occurred_at 升序）
+   v3.5.9（2026-12-19 用户反馈「优化整合，比如一排，比如背景颜色深浅」）：
+   行距 6px、无卡片边框，类型用背景深浅区分：里程碑 15% → 投标·交付 11% →
+   拜访 8% → 记录 5%（都基于品牌色，与 bg-card 混色，深色主题同样成立）。
+   v3.5.11（2026-12-19 用户反馈「时间线页面要把内容显示完整」）：改为两段式——
+   头行放时间 / 类型 / 独立标题 / 缩略 / 编辑，正文在头行下方整段换行、不再省略号截断；
+   标题与正文同源时只渲染正文（见 project-views.js 的 titleInBody）。 ── */
+.pv-tl { position: relative; display: flex; flex-direction: column; gap: 8px; padding-left: 18px; }
 .pv-tl::before { content: ""; position: absolute; left: 4px; top: 8px; bottom: 8px;
   width: 2px; background: var(--border-default); border-radius: 1px; }
 .pv-tl-item { position: relative; }
-.pv-tl-dot { position: absolute; left: -18px; top: 4px; width: 10px; height: 10px;
-  border-radius: 50%; background: var(--brand); border: 2px solid var(--bg-card); box-sizing: content-box; }
-.pv-tl-card { background: var(--bg-card); border: var(--w-rule) solid var(--border-default);
-  border-radius: var(--radius-card); padding: var(--sp-3); box-shadow: var(--shadow-card); }
-.pv-tl-date { font-size: var(--fs-mini); color: var(--text-3); }
-.pv-tl-title { font-size: var(--fs-body); font-weight: 600; color: var(--text-1); margin-top: 2px; }
+.pv-tl-dot { position: absolute; left: -19px; top: 50%; transform: translateY(-50%);
+  width: 8px; height: 8px; border-radius: 50%; background: var(--brand);
+  border: 2px solid var(--bg-card); box-sizing: content-box; }
+/* v3.5.14：一条记录一张两列卡（左文字 / 右两图），行高比原来加大一档 */
+.pv-tl-card { border-radius: var(--radius-card); padding: 10px var(--sp-4) 12px; min-height: 92px;
+  display: flex; gap: var(--sp-4); align-items: flex-start;
+  background: color-mix(in srgb, var(--brand) 5%, var(--bg-card)); }
+.pv-tl-card--k-visit { background: color-mix(in srgb, var(--brand) 8%, var(--bg-card)); }
+.pv-tl-card--k-bid, .pv-tl-card--k-deliver { background: color-mix(in srgb, var(--brand) 11%, var(--bg-card)); }
+.pv-tl-card--k-milestone { background: color-mix(in srgb, var(--brand) 15%, var(--bg-card)); }
+/* v3.5.13（2026-12-19 用户反馈「建档的第一条能区分开来吗，项目背景等内容」）：
+   建档记录不是一次业务动作而是项目背景——比里程碑再深一档 + 左侧品牌色竖标，
+   正文改渲染成「键：值」的项目背景网格（见 project-views.js 的 buildBgHtml）。 */
+.pv-tl-card--build { background: color-mix(in srgb, var(--brand) 18%, var(--bg-card));
+  box-shadow: inset 2px 0 0 var(--brand); }
+/* v3.5.14（2026-12-19 用户反馈「高度可以加大一些，在右侧默认显示 2 张图片，能大概看清
+   照片内容，文字向左侧收缩一些」「编辑这个不要显示在所有字条上，在顶通位置显示一次，
+   点击后可以选择任何一条进行编辑」「删除也进行同样优化」）：
+   左列文字（时间 / 类型 / 标题 / 正文 / 元信息），右列固定 2 张可辨认缩略；每条不再挂
+   编辑、删除小字按钮，入口收到各展示面顶部工具条一次点击 + 记录选择器。 */
+.pv-tl-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pv-tl-when { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.pv-tl-date { font-size: var(--fs-mini); color: var(--text-3);
+  font-family: var(--font-mono); white-space: nowrap; }
+.pv-tl-kind { font-size: 10px; line-height: 16px; padding: 0 6px; border-radius: var(--radius-badge);
+  white-space: nowrap; color: var(--brand-text);
+  background: color-mix(in srgb, var(--brand) 16%, var(--bg-card)); }
+.pv-tl-kind--build { background: var(--brand-liner); border: 1px solid var(--brand-line); }
+.pv-tl-title { font-size: var(--fs-card-title); font-weight: 600; color: var(--text-1);
+  white-space: normal; overflow-wrap: anywhere; }
+/* v3.5.15：照片按用户红框的比例（4:3）铺开，高度随文字换行总高度自适应；
+   --shot-w / --shot-h 由 project-views.js 的 syncShots() 按卡片实测高度写入，
+   缺省 88×66 只是首帧兜底，不会成为最终尺寸。 */
+.pv-tl-shots { flex: 0 0 auto; display: flex; gap: 6px; align-items: flex-start; }
+.pv-tl-shot { position: relative; display: block; width: var(--shot-w, 88px); height: var(--shot-h, 66px); overflow: hidden;
+  border-radius: var(--radius-badge); border: var(--w-rule) solid var(--border-default);
+  background: var(--bg-inset); cursor: pointer; }
+.pv-tl-shot .pv-thumb { width: 100%; height: 100%; border: 0; border-radius: 0; }
+.pv-tl-shot--miss { display: flex; align-items: center; justify-content: center;
+  border-style: dashed; border-color: var(--border-strong); cursor: default;
+  font-size: var(--fs-mini); color: var(--text-3); }
+.pv-tl-shot-more { position: absolute; right: 4px; bottom: 4px; padding: 0 5px;
+  font-size: 10px; line-height: 16px; border-radius: var(--radius-badge);
+  background: rgba(20, 32, 54, 0.72); color: #FFFFFF; font-variant-numeric: tabular-nums; }
+/* 顶部工具条（编辑 / 删除一次入口）：三个展示面同款 */
+.pv-tl-acts, .rv-bar-acts, .pv-notes-acts { display: inline-flex; align-items: center; gap: var(--sp-2); flex-shrink: 0; }
+.pv-notes-acts { margin-left: auto; }
+.pv-notes-h { display: flex; align-items: center; gap: var(--sp-2); }
+/* 记录选择器：一次点开、任选一条（最新在上） */
+.pv-modal--pick { width: 620px; }
+.pv-rec-list { display: flex; flex-direction: column; gap: 6px; max-height: 52vh; overflow-y: auto; padding-right: 2px; }
+.pv-rec-row { display: grid; grid-template-columns: 134px 148px 1fr; gap: var(--sp-2); align-items: baseline;
+  width: 100%; text-align: left; font: inherit; cursor: pointer; padding: 8px 10px;
+  border: 1px solid var(--border-default); border-radius: var(--radius-badge); background: var(--bg-card); }
+.pv-rec-row:hover { border-color: var(--brand-line); background: color-mix(in srgb, var(--brand) 5%, var(--bg-card)); }
+.pv-rec-row:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.pv-rec-date { font-family: var(--font-mono); font-size: var(--fs-mini); color: var(--brand-text);
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pv-rec-proj { font-size: var(--fs-mini); color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pv-rec-brief { font-size: var(--fs-mini); color: var(--text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pv-build-bg { margin-top: 4px; }
+.pv-build-bg-h { display: block; font-size: var(--fs-mini); color: var(--text-3); margin-bottom: 3px; }
+.pv-build-bg-grid { display: grid; grid-template-columns: auto 1fr; gap: 2px var(--sp-3);
+  font-size: var(--fs-mini); align-items: baseline; }
+.pv-build-bg-k { color: var(--text-3); white-space: nowrap; }
+.pv-build-bg-v { color: var(--text-2); overflow-wrap: anywhere; }
 .pv-tl-body { font-size: var(--fs-body); color: var(--text-2); margin-top: 2px;
-  white-space: pre-wrap; word-break: break-word; overflow: hidden;
-  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+  white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
 .pv-tl-meta { font-size: var(--fs-mini); color: var(--text-3); margin-top: 4px; }
-.pv-tl-thumbs { display: flex; gap: var(--sp-2); flex-wrap: wrap; margin-top: var(--sp-2); }
+/* 窄容器（抽屉 560px 以内 / 小窗）：一排装不下就折成两行，摘要独占第二行，不截断到看不见 */
+@media (max-width: 560px) {
+  .pv-tl-card { flex-direction: column; gap: var(--sp-2); }
+  .pv-tl-shots { order: 2; }
+}
 
 /* 新记录高亮 1.5s（§5.1 成功反馈） */
 .pv-new { animation: pv-flash 1.5s ease-out; }
@@ -1432,6 +1508,16 @@ tr:hover td { background: color-mix(in srgb, var(--bg-card) 94%, var(--border-de
   padding: var(--sp-3) var(--sp-5); border-top: var(--w-rule) solid var(--border-default); flex-shrink: 0; flex-wrap: wrap; }
 .pv-modal-note { font-size: var(--fs-mini); color: var(--text-3); margin: 0 0 var(--sp-3); }
 .pv-form-err { font-size: var(--fs-mini); font-style: normal; color: var(--danger); margin-right: auto; }
+/* v3.5.13：删除确认窗（宽度收窄）+ 危险按钮（弱化描边，不抢主按钮） */
+.pv-modal--confirm { width: 440px; }
+.pv-confirm-txt { font-size: var(--fs-body); color: var(--text-2); line-height: 1.7; margin: 0; overflow-wrap: anywhere; }
+/* v3.5.13：确认删除的实心危险按钮——白字压在 --danger 实底上（对比度 6.5:1），
+   不能沿用 .btn 的品牌蓝渐变 + 危险色文字（红压蓝读不出字） */
+.btn--danger { background: var(--danger); color: #FFFFFF; box-shadow: var(--shadow-card); }
+.btn--danger:hover { background: var(--danger); filter: brightness(1.12); }
+.pv-danger-btn { color: var(--danger); border-color: var(--danger); }
+.pv-danger-btn:hover { color: #fff; background: var(--danger); }
+.pv-drawer-foot .pv-danger-btn { margin-right: auto; }
 .pv-x { border: none; background: none; color: var(--text-3); font-size: 18px; line-height: 1;
   cursor: pointer; padding: 2px 6px; border-radius: var(--radius-badge); }
 .pv-x:hover { color: var(--danger); background: var(--bg-inset); }
@@ -1525,6 +1611,13 @@ textarea.pv-body { resize: vertical; min-height: 84px; }
 .pv-step i { font-style: normal; font-weight: 600; color: var(--text-1); margin-right: 6px; }
 .rv-note { font-size: var(--fs-mini); color: var(--text-3); margin: var(--sp-3) 0 0; }
 
+/* ── 河流统计条 + 导出（v3.5.11：用户 2026-12-19 要求「河流页面增加 PNG 导出功能」）
+   统计文字与卡片区左对齐（卡片区 margin-left 30px），按钮靠右，不抢主体。 ── */
+.rv-bar { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); padding-left: 30px; }
+.rv-bar-txt { font-size: var(--fs-mini); color: var(--text-3); }
+.rv-bar-acts { margin-left: auto; }
+.rv-bar-acts .btn { flex-shrink: 0; }
+
 /* ── 纵向时间河流（§5.3：主干=柔和竖向渐变带；月份从上往下时间正序） ── */
 .rv-river { position: relative; padding: var(--sp-1) 0 var(--sp-5); }
 .rv-trunk { position: absolute; left: 9px; top: 0; bottom: 0; width: 10px; border-radius: 6px;
@@ -1535,19 +1628,34 @@ textarea.pv-body { resize: vertical; min-height: 84px; }
   background: var(--brand-solid); box-shadow: 0 0 0 4px var(--brand-liner); }
 .rv-node-txt b { display: block; font-size: 14px; font-weight: 700; color: var(--text-1); }
 .rv-node-txt span { font-size: var(--fs-mini); color: var(--text-3); }
-.rv-cards { display: grid; gap: var(--sp-2); margin-left: 30px; max-width: 680px; }
-.rv-card { padding: 10px 14px; background: var(--bg-card); border: 1px solid var(--border-default);
+.rv-cards { display: grid; gap: var(--sp-2); margin-left: 30px; align-items: stretch;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr)); }
+.rv-card { display: flex; flex-direction: column; padding: 10px 14px; background: var(--bg-card); border: 1px solid var(--border-default);
   border-radius: var(--radius-card); box-shadow: var(--shadow-card); cursor: pointer;
   transition: border-color var(--motion-micro) var(--ease-standard), box-shadow var(--motion-micro) var(--ease-standard); }
 .rv-card:hover { border-color: var(--brand-line); box-shadow: var(--shadow-lift); }
+/* v3.5.13：河流里的建档卡——左侧品牌色竖标 + 「建档」标签，和普通动作卡一眼分开 */
+.rv-card--build { border-left: 3px solid var(--brand);
+  background: color-mix(in srgb, var(--brand) 7%, var(--bg-card)); }
+.rv-build-tag { flex-shrink: 0; font-size: 10px; line-height: 16px; padding: 0 6px; border-radius: var(--radius-badge);
+  color: var(--brand-text); background: var(--brand-liner); border: 1px solid var(--brand-line); white-space: nowrap; }
+/* v3.5.14：日期行（日期 + 可选「建档」标签） */
+.rv-top { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: 2px; }
 .rv-date { display: block; font-family: var(--font-mono); font-size: 12px; color: var(--brand-text); font-variant-numeric: tabular-nums; }
 .rv-proj { margin: 2px 0; font-size: 13.5px; font-weight: 500; color: var(--text-1); cursor: pointer; }
 .rv-proj:hover { color: var(--brand-text); }
-.rv-body { margin: 0 0 var(--sp-1); font-size: var(--fs-body); color: var(--text-2);
+.rv-body { margin: 0 0 var(--sp-1); flex: 1 1 auto; font-size: var(--fs-body); color: var(--text-2);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .rv-meta { margin: 0 0 var(--sp-1); font-size: var(--fs-mini); color: var(--text-3); }
-.rv-thumbs { display: flex; gap: 6px; flex-wrap: wrap; }
-.rv-thumb { width: 58px; height: 42px; border-radius: 4px; object-fit: cover; }
+/* v3.5.14：河流卡片同样「左文字 / 右两图」，缩略 58×42 → 76×57 才看得清照片 */
+.rv-body-row { display: flex; gap: var(--sp-3); align-items: flex-start; }
+.rv-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+/* v3.5.15：河流卡同一口径——照片高度跟文字高度走，宽度按 4:3 推出 */
+.rv-shots { flex: 0 0 auto; display: flex; gap: 6px; align-items: flex-start; }
+.rv-shot { position: relative; display: block; width: var(--shot-w, 76px); height: var(--shot-h, 57px); border-radius: 6px; overflow: hidden; }
+.rv-thumb { width: 100%; height: 100%; border-radius: 6px; object-fit: cover; display: block; }
+.rv-thumb-more { position: absolute; right: 3px; bottom: 3px; padding: 0 5px; font-size: 10px; line-height: 16px;
+  border-radius: var(--radius-badge); background: rgba(20, 32, 54, 0.72); color: #FFFFFF; }
 .rv-thumb--miss { display: inline-flex; align-items: center; justify-content: center;
   background: var(--bg-groove); border: 1px dashed var(--border-strong); color: var(--text-3); font-size: var(--fs-mini); }
 .rv-thumb--more { display: inline-flex; align-items: center; justify-content: center;
@@ -1570,6 +1678,7 @@ textarea.pv-body { resize: vertical; min-height: 84px; }
   .pv-bento-cards { grid-template-columns: 1fr; }
   .pv-bento-meta { margin-left: 0; width: 100%; }
   .rv-cards { margin-left: 0; }
+  .rv-bar { padding-left: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .pv-seg-btn, .rv-card { transition: none; }
@@ -1634,3 +1743,37 @@ textarea.pv-body { resize: vertical; min-height: 84px; }
 
 .td-modal { max-width: 480px; } /* 新建待办弹层比过程记录弹层窄（字段更少） */
 /* 注：.td-mask / .td-go-diag 是纯 JS 标记类（拆层定位 / 事件委托钩子），无视觉语义，不设样式 */
+
+/* v3.5.4 · 单项目过程 PNG 导出（project-views.js / project-export.js 新类） */
+.pv-export-note{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;padding:8px 10px;margin:4px 0 10px;border-radius:8px;background:var(--surface-2,rgba(120,140,170,.10));color:var(--text-2,#475467)}
+.pv-export-note[hidden]{display:none}
+.pv-export-ok{color:var(--text-2,#475467)}
+.pv-export-err{color:var(--danger,#b42318)}
+.pv-export-path{flex:1 1 220px;min-width:0;font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;padding:4px 6px;border:1px solid var(--border,#d0d5dd);border-radius:6px;background:var(--surface,#fff);color:inherit}
+/* 分页导出（>200 条）：每页一行「第 N/M 页 · 本页 K 条」+ 该页路径 */
+.pv-export-row{display:flex;gap:8px;align-items:center;flex:1 1 100%}
+/* v3.5.12：导出动作行（复制路径 / 打开图片 / 打开文件夹）——路径不再需要用户自己去资源管理器找 */
+.pv-export-acts{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.pv-export-pg{flex:0 0 auto;color:var(--text-3,#667085);font-variant-numeric:tabular-nums}
+.pv-muted{font-style:normal;color:var(--text-3,#667085);font-weight:400}
+
+/* v3.5.21：转待办弹层里的「待办内容」预览（点生成前先看见会写进什么） */
+.ip-todo-preview{border:1px solid var(--border-soft,#e5e7eb);border-radius:6px;
+  background:var(--surface-2,#f8fafc);padding:8px 10px;margin:0 0 12px;max-height:260px;overflow:auto}
+.ip-todo-preview > b{display:block;font-size:12px;color:var(--ip-text-secondary);margin-bottom:4px}
+.ip-todo-preview ul{margin:0;padding-left:16px;font-size:12px;line-height:1.65;
+  color:var(--text-1);word-break:break-all}
+/* v3.5.21：待办详情页「内容」段（情报卡转来的待办才出现） */
+.td-content{border:1px solid var(--border-soft,#e5e7eb);border-radius:var(--radius-card,10px);
+  padding:var(--sp-4);margin:0 0 var(--sp-4);background:var(--surface-1,#fff)}
+.td-c-head{display:flex;align-items:baseline;gap:8px;font-size:var(--fs-body);
+  font-weight:600;color:var(--text-1);margin-bottom:6px}
+.td-c-src{font-size:var(--fs-mini);font-weight:400;color:var(--text-3);margin-left:auto}
+.td-c-note{font-size:var(--fs-mini);color:var(--text-3);margin-bottom:8px}
+.td-c-kv{margin-bottom:var(--sp-3)}
+.td-c-sub{font-size:var(--fs-mini);color:var(--text-3);margin:var(--sp-2) 0 4px}
+.td-c-nodes{margin:0;padding-left:18px;font-size:var(--fs-mini);line-height:1.7;color:var(--text-2)}
+.td-c-nodes a{color:var(--link,#2563eb);text-decoration:none}
+.td-c-nodes a:hover{text-decoration:underline}
+.td-c-date{color:var(--text-3);font-variant-numeric:tabular-nums;margin-right:6px}
+.td-c-empty{font-size:var(--fs-mini);color:var(--text-3)}

@@ -8,8 +8,8 @@ use std::path::Path;
 use wb_core::project::{
     attach_file, create_note, create_project, get_project, list_attachments, list_notes, list_projects,
     preview_work_item_migration, reclaim_orphan_attachments, run_work_item_migration, soft_delete_note,
-    soft_delete_project, update_project, AttachWrite, NoteDraft, NoteKind, NoteReject, ProjectDraft,
-    ProjectReject, Stage,
+    soft_delete_project, update_note, update_project, AttachWrite, NoteDraft, NoteKind, NoteReject,
+    ProjectDraft, ProjectReject, Stage,
 };
 use wb_core::store::Store;
 
@@ -41,6 +41,7 @@ fn note(project_id: &str, date: &str, time: Option<&str>, body: &str) -> NoteDra
         title: Some(body.chars().take(12).collect()),
         body: body.into(),
         place: Some("现场".into()),
+        people: Some("张局长".into()),
         kind: Some(NoteKind::Visit),
     }
 }
@@ -506,4 +507,145 @@ fn migration_reuses_existing_project_with_same_name() {
 
 fn count(store: &Store, sql: &str) -> i64 {
     store.conn().query_row(sql, [], |r| r.get(0)).expect("count")
+}
+
+
+// ───────────────────── v3.5.7 · 对接人 / 参与人 ─────────────────────
+
+/// 用户 2026-12-17 反馈「记不下见了哪些人」：v9 新列必须能原样写进、原样读出，
+/// 且「只填空格」按没填处理（落 NULL，不写空字符串污染数据）。
+#[test]
+fn v357_note_people_round_trip_and_blank_becomes_null() {
+    let store = tmp_store("people-round");
+    let c = create_project(&store, &draft("对接人字段往返"), 2027).expect("建档");
+    let pid = c.project.id.clone();
+
+    // 有值：首尾空白被 trim，中间内容原样保留
+    let mut d = note(&pid, "2026-12-17", Some("10:30"), "去市农业农村局汇报农业无人机项目进展");
+    d.people = Some("  张局长、李科长  ".into());
+    let saved = create_note(&store, &d, "大角子").expect("写记录");
+    assert_eq!(saved.people.as_deref(), Some("张局长、李科长"), "写回时应 trim");
+
+    let got = list_notes(&store, &pid).expect("读记录");
+    let n = got.iter().find(|n| n.id == saved.id).expect("在库");
+    assert_eq!(n.people.as_deref(), Some("张局长、李科长"), "读回应原样");
+
+    // 只填空格：落 NULL，不写空串
+    let mut d2 = note(&pid, "2026-12-16", None, "电话沟通后续资料清单");
+    d2.people = Some("   ".into());
+    let saved2 = create_note(&store, &d2, "大角子").expect("写记录");
+    assert_eq!(saved2.people, None, "全空白应落 NULL");
+
+    // 老记录不受影响
+    let got2 = list_notes(&store, &pid).expect("再读");
+    assert_eq!(got2.len(), 2);
+    assert!(
+        got2.iter().any(|x| x.id == saved.id && x.people.as_deref() == Some("张局长、李科长")),
+        "新记录不得改动既有记录的对接人"
+    );
+}
+
+
+// ───────────────────── v3.5.8 · 已有记录可修改 ─────────────────────
+
+/// 用户 2026-12-19 反馈「时间有填写需要修改」：没填时刻的记录落的是
+/// `T00:00:00Z` 占位（界面因此显示假的 00:00），必须能改日期、补时刻，
+/// 而且「改一条」不能变成「多一条」。
+#[test]
+fn v358_update_note_fixes_date_and_time_without_adding_rows() {
+    let store = tmp_store("note-update");
+    let c = create_project(&store, &draft("记录可修改"), 2027).expect("建档");
+    let pid = c.project.id.clone();
+
+    // 原始记录：没填时刻 → occurred_at 落成占位零点（这就是界面假 00:00 的来源）
+    let mut d = note(&pid, "2026-12-17", None, "拜访阜阳国资委，了解低空经济筹备情况");
+    d.kind = Some(NoteKind::Visit);
+    let saved = create_note(&store, &d, "大角子").expect("写记录");
+    assert_eq!(saved.occurred_at, "2026-12-17T00:00:00Z", "未填时刻按占位零点落库");
+
+    // 改成真实日期 + 补上时刻；kind 传 None 表示「沿用原类型」
+    let mut edit = note(&pid, "2026-12-08", Some("15:20"), "拜访阜阳国资委（补录：实际是 12-08 下午）");
+    edit.kind = None;
+    edit.title = None; // 让后端按新正文取首 40 字
+    edit.place = Some("阜阳市国资委".into());
+    edit.people = Some("王总".into());
+    let after = update_note(&store, &saved.id, &edit, "大角子").expect("改记录");
+
+    assert_eq!(after.id, saved.id, "改的是同一条记录");
+    assert_eq!(after.occurred_at, "2026-12-08T15:20:00Z", "日期与时刻都要改到");
+    assert_eq!(after.kind, "visit", "kind 传 None 时必须沿用原记录类型，不降级成 note");
+    assert_eq!(after.body.as_deref(), Some("拜访阜阳国资委（补录：实际是 12-08 下午）"));
+    assert_eq!(after.place.as_deref(), Some("阜阳市国资委"));
+    assert_eq!(after.people.as_deref(), Some("王总"));
+    assert!(after.title.as_deref().unwrap_or("").starts_with("拜访阜阳国资委"), "标题按新正文重取");
+    // ProjectNote 结构体不暴露 updated_by（列表用不到），直接查库核对操作人已落库
+    let by: String = store
+        .conn()
+        .query_row("SELECT updated_by FROM project_note WHERE id=?1", rusqlite::params![after.id], |r| r.get(0))
+        .expect("读 updated_by");
+    assert_eq!(by, "大角子", "改记录要留操作人");
+    assert_eq!(after.project_id, pid, "归属项目不变");
+    assert!(after.created_at.as_deref().is_some(), "created_at 不被覆盖");
+
+    let all = list_notes(&store, &pid).expect("读记录");
+    assert_eq!(all.len(), 1, "改记录不得新增一条");
+    assert_eq!(all[0].occurred_at, "2026-12-08T15:20:00Z");
+}
+
+/// 已软删的记录不能被「改」活过来；不存在的 id 也不能静默成功。
+#[test]
+fn v358_update_note_rejects_deleted_or_missing_note() {
+    let store = tmp_store("note-update-gone");
+    let c = create_project(&store, &draft("改已删记录"), 2027).expect("建档");
+    let pid = c.project.id.clone();
+    let saved = create_note(&store, &note(&pid, "2026-12-18", None, "现场勘查"), "大角子").expect("写");
+
+    let mut edit = note(&pid, "2026-12-18", Some("09:00"), "现场勘查（补时刻）");
+    edit.kind = None;
+    soft_delete_note(&store, &saved.id, "大角子").expect("删记录");
+
+    let err = update_note(&store, &saved.id, &edit, "大角子").expect_err("已删记录不能再改");
+    assert!(matches!(err, NoteReject::NoteNotFound(_)), "应报记录不存在，实际：{err:?}");
+
+    let err2 = update_note(&store, "no-such-id", &edit, "大角子").expect_err("不存在");
+    assert!(matches!(err2, NoteReject::NoteNotFound(_)));
+
+    // 软删记录没被改活
+    assert_eq!(list_notes(&store, &pid).expect("读").len(), 0, "已删记录不得复活");
+}
+
+/// 校验口径与新建一致：内容必填、日期必填且必须是真实存在的日历日期。
+#[test]
+fn v358_update_note_keeps_same_validation_as_create() {
+    let store = tmp_store("note-update-bad");
+    let c = create_project(&store, &draft("改记录校验"), 2027).expect("建档");
+    let pid = c.project.id.clone();
+    let saved = create_note(&store, &note(&pid, "2026-12-17", Some("10:00"), "原内容"), "大角子").expect("写");
+
+    let mut no_body = note(&pid, "2026-12-17", Some("10:00"), "   ");
+    no_body.kind = None;
+    assert!(matches!(
+        update_note(&store, &saved.id, &no_body, "大角子").expect_err("空内容"),
+        NoteReject::MissingBody
+    ));
+
+    let mut no_date = note(&pid, "  ", Some("10:00"), "内容");
+    no_date.kind = None;
+    assert!(matches!(
+        update_note(&store, &saved.id, &no_date, "大角子").expect_err("空日期"),
+        NoteReject::MissingDate
+    ));
+
+    let mut bad_date = note(&pid, "2026-02-30", Some("10:00"), "内容");
+    bad_date.kind = None;
+    assert!(matches!(
+        update_note(&store, &saved.id, &bad_date, "大角子").expect_err("2 月 30 日"),
+        NoteReject::BadDate(_)
+    ));
+
+    // 三次被拒都没动原记录
+    let all = list_notes(&store, &pid).expect("读");
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].occurred_at, "2026-12-17T10:00:00Z");
+    assert_eq!(all[0].body.as_deref(), Some("原内容"));
 }

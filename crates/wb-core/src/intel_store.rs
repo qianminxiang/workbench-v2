@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use crate::intel::IntelItem;
 use crate::lead_dedup::{dedup_batch, DedupAction, DedupInput, DedupKey, DedupLayer};
 use crate::intel_stage::{announcement_signature, stage_from_text, Stage, StageSource};
-use crate::lead_todo::{self, Lead, LeadState, LeadTodo, Origin, TodoReject};
+use crate::lead_todo::{self, CardSnapshot, Lead, LeadState, LeadTodo, Origin, TodoReject};
 use crate::store::{now_iso_pub, Store, StoreError};
 
 /// 单源一轮落库的报告（fetch_run 留档 + 界面展示）。
@@ -579,6 +579,102 @@ pub fn generate_todo(
     Ok(outcome)
 }
 
+/// **卡片直转待办**：项目不在线索池（非核心命中 / 无两段证据）时，用户点「转待办」
+/// 就是确认动作。这条通道不读线索状态，直接落 `intel_lead`（状态 todoed）+ `work_item`。
+///
+/// 为什么不再拿「无线索行」当拒绝理由：`generate_todo` 对不存在的行一律视同「未确认」，
+/// 于是不在池里的项目永远派不出待办——用户点了按钮只得到一句红字，而他看到的明明
+/// 是一条真实公告。界面上这条按钮的语义是「我要跟这件事」，等价于确认。
+///
+/// 仍然保留的边界：**已忽略（rejected）是终态**，不复活（用户说过不要）；
+/// 幂等键 `lead:<卡片聚合键>`，重复点只有一条待办与一条 work_item。
+pub fn todo_from_project(
+    store: &Store,
+    card: &CardSnapshot,
+    today: &str,
+    owner: &str,
+    due: Option<&str>,
+    priority: Option<&str>,
+) -> Result<Result<LeadTodo, TodoReject>, StoreError> {
+    let ts = now_iso_pub();
+    let key = card.dedup_key();
+    let guard = store.begin_write("lead-todo-card")?;
+    let conn = guard.conn();
+
+    let existing: Option<(String, String)> = conn
+        .query_row(
+            "SELECT state, first_seen FROM intel_lead WHERE dedup_key = ?1",
+            params![key],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            other => Err(other),
+        })?;
+    if let Some((state, _)) = &existing {
+        if state == "rejected" {
+            return Ok(Err(TodoReject::AlreadyRejected));
+        }
+    }
+
+    let todo = match lead_todo::to_todo_from_card(card, today, owner, due, priority) {
+        Ok(t) => t,
+        Err(e) => return Ok(Err(e)),
+    };
+    let todo_json = serde_json::to_string(&todo).map_err(|e| StoreError::Sqlite(e.to_string()))?;
+
+    match existing {
+        // 已有行（待确认 / 已确认 / 已转待办）：改成已转待办，first_seen 不动。
+        // 字段用卡片最新值回填——公告标题/采购人/地区可能在这期间被补齐。
+        Some(_) => {
+            conn.execute(
+                "UPDATE intel_lead
+                    SET title = ?1, org = ?2, area = ?3, date = ?4, url = ?5, amount = ?6,
+                        state = 'todoed', state_changed_at = ?7, todo_id = ?8, todo_json = ?9,
+                        needs_primary_confirm = 0
+                  WHERE dedup_key = ?10",
+                params![
+                    todo.title,
+                    card.org.trim(),
+                    card.area.trim(),
+                    if card.latest_date.trim().is_empty() { today } else { card.latest_date.trim() },
+                    todo.source_url,
+                    if card.budget.trim().is_empty() { None } else { Some(card.budget.trim()) },
+                    ts,
+                    todo.todo_id,
+                    todo_json,
+                    key
+                ],
+            )?;
+        }
+        None => {
+            conn.execute(
+                "INSERT OR IGNORE INTO intel_lead
+                   (dedup_key, dedup_layer, origin, title, org, area, date, url, amount,
+                    state, needs_primary_confirm, first_seen, state_changed_at, todo_id, todo_json)
+                 VALUES (?1, 'card', 'primary', ?2, ?3, ?4, ?5, ?6, ?7,
+                         'todoed', 0, ?8, ?9, ?10, ?11)",
+                params![
+                    key,
+                    todo.title,
+                    card.org.trim(),
+                    card.area.trim(),
+                    if card.latest_date.trim().is_empty() { today } else { card.latest_date.trim() },
+                    todo.source_url,
+                    if card.budget.trim().is_empty() { None } else { Some(card.budget.trim()) },
+                    ts,
+                    ts,
+                    todo.todo_id,
+                    todo_json
+                ],
+            )?;
+        }
+    }
+    insert_todo_work_item(conn, &todo, &ts)?;
+    Ok(Ok(todo))
+}
+
 /// 把一条 `LeadTodo` 写成 `work_item` 行（架构 §4.1 补齐方案的逐字段口径）。
 /// - `id = todo.todo_id`（幂等键）；`board_code = 'prj'`（v3.4 占位板块，§3.2）；
 /// - `fiscal_year` 取 `due_date` 年份；`planned_end_date = due_date`（精度 day）；
@@ -586,6 +682,8 @@ pub fn generate_todo(
 ///   是前端 chip 显示缩写，入库必须是「待启动」，否则读回 status 解析为 None）；`next_action` / `owner` 传入值；
 /// - `seq_no` 取同 `fiscal_year` 内 `MAX(seq_no)+1`（沿用既有 UNIQUE 约束）；
 /// - 来源徽标口径（§3.2）：ext_json 记 `v34_source = "intel"`，前端据此渲染「情报导出」。
+/// - v3.5.21：`priority` 与结构化正文 `intel_card` 一并落库——界面填的优先级以前只
+///   在提示语里出现、库里是 NULL；待办详情也要靠 `intel_card` 才能显示项目与公告原文。
 pub(crate) fn insert_todo_work_item(
     conn: &Connection,
     todo: &LeadTodo,
@@ -602,6 +700,14 @@ pub(crate) fn insert_todo_work_item(
         params![fiscal_year],
         |r| r.get(0),
     )?;
+    // ⚠ work_item.priority 上有 CHECK(priority IN ('A','B','C') OR NULL)（store.rs 的建表语句）。
+    // 界面用的是 P0/P1/P2，直接塞进去会被 INSERT OR IGNORE **静默忽略整行**（实测：待办根本没落库）。
+    // 因此：列里只放合法值，P 档原样留在 ext_json.intel_priority，由待办详情展示。
+    let pri_col = todo
+        .priority
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| matches!(*p, "A" | "B" | "C"));
     conn.execute(
         "INSERT OR IGNORE INTO work_item
            (id, seq_no, board_code, title, priority,
@@ -609,20 +715,94 @@ pub(crate) fn insert_todo_work_item(
             planned_end_date, planned_end_precision,
             progress_pct, status, milestone_stage, next_action, owner,
             source_sheet, fiscal_year, ext_json, created_at, updated_at)
-         VALUES (?1, ?2, 'prj', ?3, NULL,
+         VALUES (?1, ?2, 'prj', ?3, ?4,
                  NULL, 'unknown',
-                 ?4, 'day',
-                 0, '待启动', NULL, ?5, ?6,
-                 NULL, ?7, ?8, ?9, ?9)",
+                 ?5, 'day',
+                 0, '待启动', NULL, ?6, ?7,
+                 NULL, ?8, ?9, ?10, ?10)",
         params![
             todo.todo_id,
             seq_no,
             todo.title,
+            pri_col,
             todo.due_date,
             todo.next_action,
             todo.owner,
             fiscal_year,
-            serde_json::json!({"v34_source": "intel", "lead_url": todo.source_url, "lead_key": todo.lead_key}).to_string(),
+            serde_json::json!({
+                "v34_source": "intel",
+                "lead_url": todo.source_url,
+                "lead_key": todo.lead_key,
+                // P 档原值（列表列只认 A/B/C）
+                "intel_priority": todo.priority,
+                // 结构化正文：待办详情「内容」区按它渲染（缺省 null，老待办不受影响）
+                "intel_card": todo.content,
+            })
+            .to_string(),
+            ts
+        ],
+    )?;
+    // 已存在（INSERT OR IGNORE 命中）时补写正文与优先级：老待办当初没存这两项，
+    // 重复点转待办不该只是「静默无事发生」，而应把这次带上的信息补齐。
+    conn.execute(
+        "UPDATE work_item
+            SET priority = COALESCE(?2, priority), ext_json = ?3, updated_at = ?4
+          WHERE id = ?1",
+        params![
+            todo.todo_id,
+            pri_col,
+            serde_json::json!({
+                "v34_source": "intel",
+                "lead_url": todo.source_url,
+                "lead_key": todo.lead_key,
+                "intel_priority": todo.priority,
+                "intel_card": todo.content,
+            })
+            .to_string(),
+            ts
+        ],
+    )?;
+    Ok(())
+}
+
+/// 表单改了截止 / 优先级后，把既有 `work_item` 行同步过去（v3.5.21）。
+///
+/// 线索池通道先由 `generate_todo` 落了行（截止日期是后端推导值），用户表单里填的
+/// 值要在其后覆盖；单任务详情与看板都读这一行，所以必须一起改 `fiscal_year`。
+pub fn refresh_todo_work_item(store: &Store, todo: &LeadTodo) -> Result<(), StoreError> {
+    let ts = now_iso_pub();
+    let fiscal_year: i64 = todo
+        .due_date
+        .get(0..4)
+        .and_then(|y| y.parse::<i64>().ok())
+        .unwrap_or(0);
+    // 同 insert_todo_work_item：priority 列有 CHECK(A/B/C)，P 档只能进 ext_json。
+    let pri_col = todo
+        .priority
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| matches!(*p, "A" | "B" | "C"));
+    store.conn().execute(
+        "UPDATE work_item
+            SET title = ?2, priority = ?3, planned_end_date = ?4, planned_end_precision = 'day',
+                fiscal_year = ?5, next_action = ?6, owner = ?7, ext_json = ?8, updated_at = ?9
+          WHERE id = ?1",
+        params![
+            todo.todo_id,
+            todo.title,
+            pri_col,
+            todo.due_date,
+            fiscal_year,
+            todo.next_action,
+            todo.owner,
+            serde_json::json!({
+                "v34_source": "intel",
+                "lead_url": todo.source_url,
+                "lead_key": todo.lead_key,
+                "intel_priority": todo.priority,
+                "intel_card": todo.content,
+            })
+            .to_string(),
             ts
         ],
     )?;

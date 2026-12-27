@@ -247,11 +247,8 @@ const diagText = (g) => [
 ].join("\n");
 
 function tierZh(t) {
-  // v3.5.4：Rust 端 intel_get 用 `format!("{:?}", tier)` 下发 CamelCase（如 `GovAgri`），
-  // 而本表历史上只认 snake_case（`gov_agri`）——不归一化就会把 `GovAgri` 原样显示给用户。
-  const key = String(t || "").replace(/[A-Z]/g, (c) => "_" + c.toLowerCase()).replace(/^_/, "");
   return { provincial_main: "省级主通道", provincial_fallback: "省级兜底", city_batch1: "一批",
-    city_batch2: "二批", city_weekly: "周频观察", gov_agri: "农场采购", manual_only: "人工通道", infeasible: "不可行" }[key] || t;
+    city_batch2: "二批", city_weekly: "周频观察", manual_only: "人工通道", infeasible: "不可行" }[t] || t;
 }
 function viewIntel() {
   // v3.3.1 · 公告清单页删除：情报舱只保留「项目进程」（方案 A 主从双栏）。
@@ -804,7 +801,21 @@ function viewSettings() {
           </span>
         </div>
         <div class="settings-row"><span class="mini" id="quiet-saved"></span></div>
-        <div class="set-card__hint">免打扰时段内不触发播报条与通知（默认 22:00–08:00）。</div>
+        <!-- v3.5.4 · A16（需求 8）：晨报通知可关闭、且「应用未运行 → 事后补发」默认关。
+             关闭的只是弹窗，晨报数据仍在应用内展示（任务版块里的晨报/字幕来源数据不动）。 -->
+        <div class="settings-row">
+          <span>晨报通知弹窗</span>
+          <span><label class="mini"><input type="checkbox" id="notify-enabled"> 开启（关闭后不再弹晨报通知）</label></span>
+        </div>
+        <div class="settings-row">
+          <span>应用未运行 · 事后补发</span>
+          <span><label class="mini"><input type="checkbox" id="late-resend"> 允许补发（默认关闭，不再事后弹「晨报（补发）」）</label></span>
+        </div>
+        <div class="settings-row">
+          <span class="mini" id="notify-saved"></span>
+          <span><button class="btn btn--ghost" id="notify-close">关闭 / 不再提示</button></span>
+        </div>
+        <div class="set-card__hint">免打扰时段内不触发播报条与通知（默认 22:00–08:00）。「关闭 / 不再提示」会把上面两项一起关掉并持久化；重新勾选「晨报通知弹窗」即恢复。</div>
       </div>
 
       <!-- ⑤ 服务器同步（独占整行：含三输入框与状态行，半列会折行） -->
@@ -1034,11 +1045,9 @@ function bindIntelCollectControls() {
   }
   btn?.addEventListener("click", async (e) => {
     // 时长不能写死一个乐观值：单请求最坏 140s（40s 超时 ×3 次 + 5s/15s 退避），
-    // 地市站还要翻页（MAX_PAGES_PER_SITE = 5），单站最坏 300s。整轮绝对上限经实算
-    // 为 4654s ≈ 77.6 分钟（14 个 Epoint 站 ×300s + 省级主站双请求 2×140s
-    // + 徽采云 140s + 站间 17×2s）。注意不是 16 个：芜湖/池州 epoint=None，
-    // 解析期即返回 ParseError、不发请求，不占网络时长。
-    // 不写总时长承诺，只写「逐站推进」——中途失败即止步，
+    // Epoint 站还要翻页（MAX_PAGES_PER_SITE = 5），单站最坏 300s。
+    // 整轮总时长随「开了几个源、每源几页、每页拖不拖满」变化（v3.6.1 起启用 14 源），
+    // 因此不写总时长承诺，只写「逐站推进」——中途失败即止步，
     // 真实耗时跨度极大，写任何一个固定数字都会在某种输入下变成谎话。
     e.target.textContent = "采集中…（逐站推进）";
     e.target.disabled = true;
@@ -1277,28 +1286,48 @@ function bindView() {
       }
     });
 
-    // ── 免打扰窗口：打开设置页即回填，修改即保存 ──
+    // ── 免打扰窗口 + A16 通知开关：打开设置页即回填，修改即保存 ──
     (async () => {
       try {
         state.prefs = await invoke("get_prefs");
         $("#quiet-start").value = state.prefs.quiet_start;
         $("#quiet-end").value = state.prefs.quiet_end;
+        // A16：后端 prefs_json 现在也带这两项；老后端缺字段时按「开 / 关」的缺省口径回填
+        $("#notify-enabled").checked = state.prefs.notify_enabled !== false;
+        $("#late-resend").checked = state.prefs.late_resend_enabled === true;
       } catch (_) { /* 回填失败不阻断设置页 */ }
     })();
-    // v3.0 集成：语音/音效/主题已整体移除，set_prefs 后端契约同步瘦身，
-    // 现在只写免打扰窗口两个字段（前端与 Rust 两侧口径一致）。
-    const saveQuiet = async () => {
+    // v3.0 集成：语音/音效/主题已整体移除，set_prefs 后端契约同步瘦身；
+    // v3.5.4 · A16 再补两个布尔项（通知总开关 / 事后补发），口径见 brief::NotifyPrefs。
+    const savePrefs = async () => {
       const qs = $("#quiet-start").value || "22:00";
       const qe = $("#quiet-end").value || "08:00";
+      const notifyEnabled = !!$("#notify-enabled").checked;
+      const lateResend = !!$("#late-resend").checked;
       try {
-        state.prefs = await invoke("set_prefs", { quietStart: qs, quietEnd: qe });
+        state.prefs = await invoke("set_prefs", {
+          quietStart: qs, quietEnd: qe,
+          notifyEnabled, lateResendEnabled: lateResend,
+        });
         $("#quiet-saved").textContent = `已保存：${state.prefs.quiet_start}–${state.prefs.quiet_end}`;
+        $("#notify-saved").textContent =
+          (state.prefs.notify_enabled === false ? "晨报通知已关闭" : "晨报通知已开启") +
+          (state.prefs.late_resend_enabled === true ? " · 事后补发已开" : " · 事后补发关闭");
       } catch (e) {
-        $("#quiet-saved").textContent = "保存失败：" + e;
+        $("#notify-saved").textContent = "保存失败：" + e;
       }
     };
+    const saveQuiet = savePrefs;
     $("#quiet-start")?.addEventListener("change", saveQuiet);
     $("#quiet-end")?.addEventListener("change", saveQuiet);
+    $("#notify-enabled")?.addEventListener("change", savePrefs);
+    $("#late-resend")?.addEventListener("change", savePrefs);
+    // 「关闭 / 不再提示」：两个开关一起关掉并持久化；重新开启入口就是上面那个勾选框
+    $("#notify-close")?.addEventListener("click", () => {
+      $("#notify-enabled").checked = false;
+      $("#late-resend").checked = false;
+      savePrefs();
+    });
 
     // ── v3.0 服务器中枢：真实同步（初始化 / 登录 / 状态 / 立即同步 / 登出）──
     // 传输层走后端 sync_setup/sync_login/sync_now（HTTPS）；口令只进登录请求，
@@ -1794,8 +1823,8 @@ async function bindShellEvents() {
     b.disabled = true;
   });
 
-  // FR-2 情报采集逐站进度：整轮绝对上限 77.6 分钟（4654s；单站最坏 300s，翻页 5 页，14 个 Epoint 站），
-  // 没有进度就只能靠按钮上那行字干等。后端每站完成即 emit 一次，这里把它变成「N/18 站」。
+  // FR-2 情报采集逐站进度：单站最坏 300s（翻页 5 页），整轮总时长不写死，
+  // 没有进度就只能靠按钮上那行字干等。后端每站完成即 emit 一次，这里把它变成「N/14 站」。
   await listen("intel-progress", (e) => {
     const d = e.payload || {};
     const done = d.done ?? 0, total = d.total ?? 0, site = d.site_name || "";

@@ -69,6 +69,15 @@ impl Origin {
     pub fn can_produce_todo(&self) -> bool {
         !matches!(self, Origin::Auxiliary)
     }
+
+    /// 待办正文里的来源说明（给用户看的，不用内部枚举名）。
+    pub fn label(&self) -> &'static str {
+        match self {
+            Origin::Primary => "主源（省市监管网 / 企业官网）",
+            Origin::Auxiliary => "辅源（聚合站）",
+            Origin::Manual => "手动添加",
+        }
+    }
 }
 
 /// 待办条目（落 `work_item`，与既有工作项同一张表，因此能进晨报/看板）。
@@ -82,6 +91,126 @@ pub struct LeadTodo {
     pub source_url: String,
     pub owner: String,
     pub next_action: String,
+    /// v3.5.21：待办的结构化正文。界面「内容」区按它渲染项目 / 采购人 / 公告原文，
+    /// 与 `next_action`（一句话动作）分开存，避免把整段信息压进一个字段。
+    #[serde(default)]
+    pub content: Option<CardSnapshot>,
+    /// 优先级（P0/P1/P2）。界面填了才带，缺省 NULL（不替用户默认）。
+    #[serde(default)]
+    pub priority: Option<String>,
+}
+
+/// 公告节点快照（界面 `IP.todoCardOf` 组装的形态，转待办 / 转跟踪共用）。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CardNodeSnapshot {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub stage: String,
+    #[serde(default)]
+    pub url: String,
+    /// 命中依据原文（每条公告为什么算到这个项目）
+    #[serde(default)]
+    pub evidence: String,
+}
+
+/// 情报卡快照：转待办（写 `work_item.ext_json.intel_card`）与转跟踪（建档 + 里程碑）
+/// 的**同一个入参结构**。界面负责组装，后端负责补 `origin_note` 落库。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CardSnapshot {
+    /// 卡片聚合键 `k:<采购人>|<项目名>`；幂等键用
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub org: String,
+    #[serde(default)]
+    pub area: String,
+    #[serde(default)]
+    pub budget: String,
+    /// 当前阶段（中文短标签，如「招标公告」）
+    #[serde(default)]
+    pub stage: String,
+    #[serde(default)]
+    pub latest_date: String,
+    /// 最新一条公告的原文链接
+    #[serde(default)]
+    pub url: String,
+    /// 来源（源站名或来源类型标签）
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub hit_words: Vec<String>,
+    #[serde(default)]
+    pub nodes: Vec<CardNodeSnapshot>,
+    /// 由后端写入的说明行（界面不回传；用于说明这条内容是怎么来的）
+    #[serde(default)]
+    pub origin_note: String,
+}
+
+impl CardSnapshot {
+    /// 幂等键：优选用卡片聚合键；缺键时按「采购人|项目名」重建，绝不空键落库。
+    pub fn dedup_key(&self) -> String {
+        let k = self.key.trim();
+        if !k.is_empty() {
+            return k.to_string();
+        }
+        format!("k:{}|{}", self.org.trim(), self.title.trim())
+    }
+
+    /// 补写来源说明（不覆盖界面已传的值）。
+    pub fn with_note(mut self, note: &str) -> Self {
+        self.origin_note = note.to_string();
+        self
+    }
+
+    /// 里程碑正文（转跟踪用）：一行一个要素，公告明细逐条带日期/阶段/链接。
+    pub fn milestone_body(&self) -> String {
+        let or_dash = |v: &str| {
+            let t = v.trim();
+            if t.is_empty() {
+                "（公告未给）".to_string()
+            } else {
+                t.to_string()
+            }
+        };
+        let src = if self.source.trim().is_empty() { "卡片直转" } else { self.source.trim() };
+        let mut lines = vec![
+            format!("来源：招标情报（{src}）"),
+            format!("采购人：{}", or_dash(&self.org)),
+            format!("地区：{}", or_dash(&self.area)),
+            format!("预算：{}", or_dash(&self.budget)),
+            format!("当前阶段：{}", or_dash(&self.stage)),
+            format!("最新公告：{}", or_dash(&self.latest_date)),
+            format!("公告条数：{}", self.nodes.len()),
+        ];
+        if !self.hit_words.is_empty() {
+            lines.push(format!("命中词：{}", self.hit_words.join("、")));
+        }
+        if !self.url.trim().is_empty() {
+            lines.push(format!("原文链接：{}", self.url.trim()));
+        }
+        if !self.nodes.is_empty() {
+            lines.push("— 公告明细 —".to_string());
+            for n in self.nodes.iter().take(30) {
+                let d = if n.date.trim().is_empty() { "（日期缺）" } else { n.date.trim() };
+                let s = n.stage.trim();
+                let t = n.title.trim();
+                if s.is_empty() {
+                    lines.push(format!("{d} · {t}"));
+                } else {
+                    lines.push(format!("{d} · {s} · {t}"));
+                }
+                if !n.url.trim().is_empty() {
+                    lines.push(format!("    {}", n.url.trim()));
+                }
+            }
+        }
+        lines.join("\n")
+    }
 }
 
 /// 派发失败的原因（不是 panic，而是可展示的拒绝理由）。
@@ -147,6 +276,62 @@ pub fn to_todo(lead: &Lead, today: &str, owner: &str) -> Result<LeadTodo, TodoRe
         source_url: lead.url.clone(),
         owner: owner.to_string(),
         next_action: format!("跟进「{}」投标事宜", lead.title),
+        content: Some(
+            CardSnapshot {
+                key: lead.dedup_key.clone(),
+                title: lead.title.clone(),
+                org: lead.org.clone(),
+                area: lead.area.clone(),
+                budget: lead.amount.clone().unwrap_or_default(),
+                stage: String::new(),
+                latest_date: lead.date.clone(),
+                url: lead.url.clone(),
+                source: lead.origin.label().to_string(),
+                hit_words: Vec::new(),
+                nodes: Vec::new(),
+                origin_note: String::new(),
+            }
+            .with_note("线索池转入（该线索已在线索池里完成确认）"),
+        ),
+        priority: None,
+    })
+}
+
+/// **卡片直转待办**：项目没有进线索池（非核心命中 / 无两段证据）时，用户明确点了
+/// 「转待办」本身就是确认动作——不再拿「线索状态未确认」把人挡回去。
+///
+/// 幂等键仍是 `lead:<卡片聚合键>`，与线索池通道同一个 id 空间：同一条线索之后
+/// 又走线索池转待办，`INSERT OR IGNORE` 命中同一条 `work_item`，不会长出第二条。
+pub fn to_todo_from_card(
+    card: &CardSnapshot,
+    today: &str,
+    owner: &str,
+    due: Option<&str>,
+    priority: Option<&str>,
+) -> Result<LeadTodo, TodoReject> {
+    let key = card.dedup_key();
+    if card.title.trim().is_empty() {
+        return Err(TodoReject::NotConfirmed(LeadState::Discovered));
+    }
+    let due_date = due
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(|d| d.to_string())
+        .unwrap_or_else(|| due_date_from(&format!("{} {}", card.title, card.latest_date), today));
+    Ok(LeadTodo {
+        todo_id: format!("lead:{key}"),
+        lead_key: key.clone(),
+        title: card.title.trim().to_string(),
+        due_date,
+        source_url: card.url.clone(),
+        owner: owner.to_string(),
+        next_action: if card.stage.trim().is_empty() {
+            format!("跟进「{}」投标事宜", card.title.trim())
+        } else {
+            format!("跟进「{}」（当前阶段：{}）", card.title.trim(), card.stage.trim())
+        },
+        content: Some(card.clone().with_note("卡片直转（该项目未进线索池：非核心命中或无两段证据，由你手动转待办）")),
+        priority: priority.map(str::trim).filter(|p| !p.is_empty()).map(|p| p.to_string()),
     })
 }
 

@@ -410,7 +410,7 @@
       : `按「采购人 + 项目名归一化」聚合 ${(p.nodes || []).length} 条公告` +
         (p.skipped_stages ? ` · 跳段 ${p.skipped_stages}` : "");
     return `<div class="ip-head">
-      <h2>${esc(name)}${manual ? ' <span class="ip-chip ip-chip--manual">手动</span>' : ""}</h2>
+      <h2>${esc(name)}${manual ? ' <span class="ip-chip ip-chip--manual">手动</span>' : ""}${manual && p.tracked_project_id ? ` <button class="ip-chip ip-chip--tracked" data-ip-open-project="${esc(p.tracked_project_id)}" title="已转跟踪 · 点击打开跟踪详情">已转跟踪</button>` : ""}</h2>
       <div class="ip-head-meta">
         采购人：${esc(p.org || "缺失")} · 地区：${esc(p.area || "缺失")}${(p.budget || p.amount) ? " · 预算：" + esc(p.budget || p.amount) : ""}
       </div>
@@ -431,6 +431,7 @@
     selected: "",       // 选中项目的 project_key
     selScroll: {},      // 各项目右栏滚动位置记忆（规格 §4 交互）
     stageFilter: "",    // 阶段筛选（六段 key；空 = 全部）
+    sort: "",           // v3.5.20 排列口径："" 默认 / time 按时间 / pending 按未确认（用户「排队」按钮）
     page: 1,            // 分批 200 项目分页 20/页（规格 §5 极端项）
     flash: "",          // 底部工具条提示 {tone, text}
     // v3.5.2 · 线索区（原 app.js 旧「线索转待办」面板退役后并入本视图）
@@ -470,6 +471,24 @@
   /** 读项目聚合列表。`intel_projects_get` 不传 stage 时返回全部；阶段筛选在前端做——
    *  原因：后端 Stage::parse_filter 只认它自己的 5 段码，喂不进规格的六段 key，
    *  传错会直接报错（"stage ..."），比前端筛一次更容易误判成"没有项目"。 */
+  /** 列表排列口径（v3.5.20，2026-12-19 用户：「排队按钮没有任何作用，可以按时间和未手动确认
+   *  方式调整项目排列顺序」）。三档：
+   *   ""       —— 默认：沿用后端聚合序（不排序=稳定，手动建档卡也按既有次序排在后面）；
+   *   "time"   —— 按时间：最新公告时间新→旧；没有时间的（手动建档）排最后，不让空值顶到前面；
+   *   "pending"—— 按未确认：`pending_confirm_count`（阶段待确认条数）多的优先，
+   *              同档再按时间新→旧——「要我人工看一眼的」排在前面。 */
+  IP.sortList = function sortList(arr, mode) {
+    const list = arr || [];
+    if (!mode) return list;
+    const byTime = (a, b) => String(b.latest_announcement_at || "").localeCompare(String(a.latest_announcement_at || ""));
+    const out = list.slice();
+    if (mode === "time") out.sort(byTime);
+    else if (mode === "pending") {
+      out.sort((a, b) => (b.pending_confirm_count || 0) - (a.pending_confirm_count || 0) || byTime(a, b));
+    }
+    return out;
+  };
+
   IP.load = async function load() {
     const st = IP.state;
     st.loading = true;
@@ -494,6 +513,16 @@
   IP.mergeManual = async function mergeManual() {
     const st = IP.state;
     const base = (st.projects || []).filter((p) => !p.manual);
+    // v3.5.4 · A5：已转跟踪映射（manual_id → 跟踪项目 id）。读失败按「未转跟踪」呈现，
+    // 不阻断列表（该命令只读本地库；失败时如实留空，不猜测已转）。
+    let links = {};
+    try {
+      const t = window.__TAURI__ && window.__TAURI__.core;
+      if (t && typeof t.invoke === "function") {
+        const r = await t.invoke("manual_track_list", {});
+        links = (r && r.links) || {};
+      }
+    } catch (_) { links = {}; }
     const man = (await IP.loadManual()).map((m) => ({
       project_key: m.project_key,
       manual_id: m.manual_id,       // 合并/忽略/重开的定位键（后端主路径）
@@ -503,6 +532,10 @@
       area: m.area,
       budget: m.budget,
       note: m.note,
+      // v3.5.4：需求①/⑤——档案里已有的两条来源字段，转跟踪带入 draft、详情展示要用
+      lead_source: m.lead_source || "",
+      expect_method: m.expect_method || "",
+      tracked_project_id: links[m.manual_id] || "",   // A5：已转跟踪 → 跟踪项目 id
       dedup_layer: "manual",
       nodes: [],
       node_count: 0,
@@ -555,6 +588,14 @@
         <b style="font-size:13px">项目 ${total}</b>
         <span style="font-size:12px;color:var(--ip-text-muted)">${manualCount ? `含手动 ${manualCount}` : "全部公告驱动"}</span>
         <span style="flex:1"></span>
+        <select class="ip-btn--secondary ip-btn" id="ip-sort" aria-label="排队（排列顺序）"
+                title="排队：按时间 / 按未确认调整项目排列"
+                style="padding:5px 6px;font-size:12px">
+          <option value=""${s.sort ? "" : " selected"}>排队：默认</option>
+          <option value="time"${s.sort === "time" ? " selected" : ""}>排队：按时间</option>
+          <option value="pending"${s.sort === "pending" ? " selected" : ""}>排队：按未确认</option>
+        </select>
+        <button class="ip-btn--secondary ip-btn" id="ip-excl" style="padding:6px 10px;font-size:12px" title="项目级排除列表（可恢复）">排除项</button>
         <button class="ip-btn--secondary ip-btn" id="ip-manual-new" style="padding:6px 10px;font-size:12px">＋ 手动建档</button>
       </div>
       <div class="ip-left-body">${cards}${pager}</div>
@@ -619,7 +660,7 @@
       const filtered = s.stageFilter
         ? all.filter((p) => p.manual || IP.projectView(p).currentSeg === s.stageFilter)
         : all;
-      const list = filtered;
+      const list = IP.sortList(filtered, s.sort);
       let sel = list.find((p) => p.project_key === s.selected);
       if (!sel && list.length) { s.selected = list[0].project_key; sel = list[0]; }
       if (!sel) {
@@ -807,11 +848,16 @@
       </div>`;
   };
 
-  /** 转待办轻量确认面板（规格 A-1：不出第二个表单，只补三格）。 */
+  /** 转待办轻量确认面板（规格 A-1：不出第二个表单，只补三格）。
+   *  v3.5.21：面板里先摆出「待办内容」，用户点生成前就知道这条待办会带哪些信息。 */
   IP.todoPanel = function todoPanel(p) {
+    const lines = IP.todoPreviewLines(p || {});
+    const preview = `<div class="ip-todo-preview"><b>待办内容（生成后原样写进这条待办）</b>
+      <ul>${lines.map((l) => `<li>${esc(l)}</li>`).join("")}</ul></div>`;
     return `<h3>转待办</h3>
-      <div class="ip-modal-sub">预填：项目名 + 当前阶段 + 来源引用，你只需补负责人 / 优先级 / 截止。</div>
+      <div class="ip-modal-sub">预填：项目名 + 当前阶段 + 公告原文，你只需补负责人 / 优先级 / 截止。</div>
       <div class="ip-field"><span>项目</span><input class="ip-input" value="${esc(p.project_name || "")}" readonly></div>
+      ${preview}
       <div class="ip-field"><span>负责人（可空 = 未分配池）</span><input class="ip-input" id="ip-t-owner" placeholder="默认落未分配池"></div>
       <div class="ip-field"><span>优先级</span>
         <select class="ip-input" id="ip-t-pri"><option value="P0">P0 · 24h 催办</option><option value="P1" selected>P1 · 72h</option><option value="P2">P2 · 7d</option></select></div>
@@ -821,6 +867,55 @@
         <button class="ip-btn--text ip-btn" id="ip-t-cancel">取消</button>
         <button class="ip-btn" id="ip-t-go">生成待办</button>
       </div>`;
+  };
+
+  /** 待办内容预览（与后端 `CardSnapshot` 同口径；用户点生成前先看见会写进什么）。 */
+  IP.todoPreviewLines = function todoPreviewLines(p) {
+    const nodes = (p.nodes || []);
+    const dash = (v) => (String(v || "").trim() ? String(v).trim() : "（公告未给）");
+    const lines = [
+      `项目：${dash(p.project_name)}`,
+      `采购人：${dash(p.org)}`,
+      `地区：${dash(p.area)}`,
+      `预算：${dash(p.budget || p.amount)}`,
+      `当前阶段：${dash(p.current_stage_label)}`,
+      `最新公告：${dash(p.latest_announcement_at || p.last_date)}`,
+    ];
+    const hitw = (p.hit_words || []).filter(Boolean);
+    if (hitw.length) lines.push(`命中词：${hitw.join("、")}`);
+    lines.push(`公告 ${nodes.length} 条（逐条带原文链接）`);
+    nodes.slice(0, 30).forEach((n) => {
+      const d = String(n.date || "").trim() || "（日期缺）";
+      const s = String(n.segment_label || n.stage_label || "").trim();
+      lines.push(`　· ${d}${s ? " " + s : ""} · ${String(n.title || "").trim()}`);
+    });
+    if (!nodes.length) lines.push("（该项目暂无公告条目：待办里只带项目与阶段）");
+    return lines;
+  };
+
+  /** 卡片快照（后端 `CardSnapshot` 的入参形态）：转待办与转跟踪共用。 */
+  IP.todoCardOf = function todoCardOf(p, key) {
+    const nodes = (p.nodes || []);
+    const last = nodes.slice().sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")))[0] || {};
+    return {
+      key: String(key || p.agg_key || p.project_key || "").trim(),
+      title: String(p.project_name || "").trim(),
+      org: String(p.org || p.buyer || "").trim(),
+      area: String(p.area || "").trim(),
+      budget: String(p.budget || p.amount || "").trim(),
+      stage: String(p.current_stage_label || "").trim(),
+      latest_date: String(p.latest_announcement_at || p.last_date || "").trim(),
+      url: String(last.url || "").trim(),
+      source: String(p.source_kind_label || "").trim(),
+      hit_words: (p.hit_words || []).filter(Boolean),
+      nodes: nodes.slice(0, 60).map((n) => ({
+        title: String(n.title || "").trim(),
+        date: String(n.date || "").trim(),
+        stage: String(n.segment_label || n.stage_label || "").trim(),
+        url: String(n.url || "").trim(),
+        evidence: String(n.stage_reason || "").slice(0, 200),
+      })),
+    };
   };
 
   /** 并排对照视图（规格 A-7）：左手动档案 / 右公告聚合卡，字段差异高亮，二选一。 */
@@ -1049,16 +1144,24 @@
      *  但那是**填完整张表单点生成**之后才报错——用户白填一场（截图 2：五河县那条待确认，
      *  填完负责人/优先级/截止才被拦「未经用户确认，不进待办」）。
      *  这里在**打开弹窗之前**就先把不可能派发的情形判定清楚：
-     *    ① 无线索行（项目未进线索池）→ 直接拦，不开表单（后端把它视同未确认，同样拒单）
+     *    ① 无线索行（项目未进线索池）→ **不拦**，改走卡片直转（v3.5.21）
      *    ② 已忽略（终态）→ 直接拦
      *    ③ 辅源须主源确认 → 开弹窗但只给说明，不给「生成待办」
      *    ④ 待确认 → 开弹窗，但先引导确认（一键确认后自动回到可派发表单）
      *  只有 ⑤「已确认 / 已转待办」才真正把表单打开给用户填。 */
     function todoGuard(key) {
       const lead = IP.leadOf(key);
+      /* v3.5.21（用户 2026-12-19「这条信息需要转待办」）：**未进线索池不再等于不能转**。
+       * 旧逻辑在这里硬拦——`generate_todo` 把「无线索行」映射成 NotConfirmed，所以非核心命中
+       * （无两段证据）的项目永远派不出待办。现在改成「卡片直转」：用户点这一下就是确认动作，
+       * 走后端 `todo_from_project`（把卡片本身写成线索行 + 待办行），内容带上项目与公告原文。
+       * 只有真正被忽略的线索（终态）仍然拦——那是用户已经明确废弃的项目。 */
       if (!lead) {
-        setFlash("err", "该项目还没有线索记录（未进线索池，非核心命中或无两段证据），不能转待办。");
-        return { blocked: true };
+        return {
+          banner: `<div class="ip-hintbar" data-ip-todo-guard="card" style="margin:0 0 10px">
+            <span>该项目未进线索池（非核心命中或无两段证据）——将按「卡片直转」生成待办，待办内容会带上项目、采购人、阶段与公告原文。</span></div>`,
+          viaCard: true,
+        };
       }
       if (lead.state === "rejected") {
         setFlash("err", "该线索已被忽略（终态），不再生成待办。需要的话请在数据层重采后再试。");
@@ -1125,13 +1228,20 @@
         const ownerRaw = q("#ip-t-owner").value.trim();
         const pri = q("#ip-t-pri").value;
         const due = q("#ip-t-due").value;
+        // v3.5.21：未进线索池的项目走「卡片直转」——键取聚合键（`k:采购人|项目名`），
+        // 否则同一项目换个引擎键会再派出一条待办。卡片内容作为 `card` 一起交给后端落库。
+        const viaCard = !IP.leadOf(key);
+        const cardKey = String((project && (project.agg_key || project.project_key)) || key || "").trim();
+        const card = viaCard ? IP.todoCardOf(project || {}, cardKey) : null;
         try {
           const r = await window.__TAURI__.core.invoke("intel_lead_act", {
-            action: "todo", key, owner: ownerRaw || null,
+            action: "todo", key: viaCard ? cardKey : key, owner: ownerRaw || null,
+            due: due || null, priority: pri || null, card,
           });
           IP.closeModal();
           const tid = r && r.todo && r.todo.todo_id ? "：" + r.todo.todo_id : "";
-          setFlash("ok", `已生成待办${tid}（优先级 ${pri}，负责人 ${ownerRaw || "未分配池"}${due ? "，截止 " + due : "，无截止"}）`);
+          const how = viaCard || (r && r.via === "card") ? "（卡片直转，内容含项目与公告原文）" : "";
+          setFlash("ok", `已生成待办${tid}${how}（优先级 ${pri}，负责人 ${ownerRaw || "未分配池"}${due ? "，截止 " + due : "，无截止"}）`);
           // 状态已变为「已转待办」：刷新线索池，让折叠区计数与卡片状态同步（不留旧态）
           IP.loadLeads().then(() => rerender());
         } catch (e) {
@@ -1144,6 +1254,24 @@
     q("#ip-to-todo")?.addEventListener("click", () => {
       if (!sel) return;
       openTodoFor(sel.project_key, sel);
+    });
+
+    // v3.5.4 · A5：情报侧「已转跟踪」chip → 直接打开该项目详情抽屉（不切页签也能看）
+    qa("[data-ip-open-project]").forEach((b) => b.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const id = b.dataset.ipOpenProject;
+      if (!id) return;
+      const PV = window.__PV;
+      if (PV && typeof PV.openProjectById === "function") PV.openProjectById(id);
+      else setFlash("err", "跟踪版块未加载，无法打开详情");
+    }));
+    // v3.5.4 · A6：项目级排除面板（列表 + 恢复入口）
+    q("#ip-excl")?.addEventListener("click", () => { if (IP.openExclusionPanel) IP.openExclusionPanel(); });
+    // v3.5.20：排队切换——改口径后回到第 1 页再重渲染（否则停在第 3 页会看起来「点了没反应」）
+    q("#ip-sort")?.addEventListener("change", (e) => {
+      IP.state.sort = e.target.value || "";
+      IP.state.page = 1;
+      rerender();
     });
 
     /* ── 线索区绑定（v3.5.2）：折叠开关 / 确认·忽略·转待办 / 重试 ──────────────
@@ -1181,37 +1309,177 @@
 
     qa("[data-ip-mark]").forEach((b) => b.addEventListener("click", async () => {
       if (!sel) return;
-      if (sel.manual) { setFlash("err", "手动建档项目无公告条目，暂不能转跟踪/标记无关。"); return; }
+      // ── v3.5.4：手动建档项目没有公告节点，条目级 intel_set_verdict 用不了
+      //    （它要 IP.itemKeyOf(n)，nodes 为空）。改为项目级两条通道：
+      //    转跟踪 → project_create_from_manual（档案字段带入 + 自动「手动建档」里程碑）；
+      //    标记无关 → project_exclusion_record（写审计、可恢复）。
+      if (sel.manual) {
+        const verdict = b.dataset.ipMark;
+        if (verdict === "core") {
+          // v3.5.5：**不再凭 `sel.tracked_project_id` 早返回**。v3.5.4 的
+          // 「建档 + 写里程碑」是两条独立语句，写库失败会留下「项目在、河流没
+          // 记录」的半截状态，而早返回让这个状态永远补不回来（用户实测：点转
+          // 跟踪后河流零记录）。现在一律走后端：幂等命中时后端先核对「手动建档」
+          // 里程碑是否真的在，缺了就补写，并把 backfilled 如实带回。
+          b.disabled = true;
+          try {
+            const r = await window.__TAURI__.core.invoke("project_create_from_manual", {
+              // 财年显式取自界面同一来源（app.js 的 YEAR），避免壳层兜底与列表口径
+              // 不一致——v3.5.4 用自然年兜底，建出的项目 fiscal_year=2026 而跟踪页
+              // 按 2027 查询，项目在库里却永远不显示。
+              year: (typeof YEAR === "number" ? YEAR : null),
+              input: {
+                manualId: sel.manual_id,
+                projectName: sel.project_name || "",
+                buyer: sel.org || "",
+                area: sel.area || null,
+                budget: sel.budget || null,
+                note: sel.note || null,
+                leadSource: sel.lead_source || null,
+                expectMethod: sel.expect_method || null,
+              },
+            });
+            sel.tracked_project_id = (r && r.project && r.project.id) || "";
+            const nm = `「${sel.project_name || "该项目"}」`;
+            if (r && r.already_tracked) {
+              if (r.backfilled) {
+                setFlash("ok", `${nm}此前已建档，本次补记了缺失的「手动建档」里程碑（已进河流）`);
+              } else {
+                setFlash("ok", `${nm}此前已建档，河流里已有建档里程碑，无需重复写入`);
+              }
+            } else if (r && r.note) {
+              setFlash("ok", `已转跟踪：建档${nm}（阶段筹备中 · 财年 ${r.fiscal_year}），并自动记录一条「手动建档」里程碑`);
+            } else {
+              // 建档成功但里程碑没写进去：不谎报「已记录」，把事实摆出来。
+              setFlash("err", `已建档${nm}，但「手动建档」里程碑未能写入河流（可到跟踪页对该项目手动补一条记录）`);
+            }
+            // 让跟踪页下次进入时重拉项目与河流：v3.5.4 只在首载 load()，
+            // 转完跟踪再切过去看到的仍是旧空态（用户感知就是「河流没更新」）。
+            if (window.__PV && typeof window.__PV.markDirty === "function") window.__PV.markDirty();
+            rerender();
+          } catch (e) {
+            b.disabled = false;
+            setFlash("err", `转跟踪失败：${e}`);
+          }
+          return;
+        }
+        // 标记无关：项目级排除。原因必填（审计要素），取消 = 不执行。
+        let reason = null;
+        try {
+          reason = window.prompt ? window.prompt(`把「${sel.project_name || "该项目"}」标记为无关，请填原因（写入审计，可恢复）：`, "手动建档项目，暂不跟踪") : null;
+        } catch (_) { reason = null; }
+        if (reason === null) return;
+        if (!String(reason).trim()) { setFlash("err", "标记无关需要填写原因（审计留痕）"); return; }
+        b.disabled = true;
+        try {
+          await window.__TAURI__.core.invoke("project_exclusion_record", {
+            projectKey: sel.manual_id, sourceType: "manual", reason: String(reason).trim(),
+          });
+          sel.tracked_project_id = "";
+          IP.state.selected = "";
+          await IP.load();
+          setFlash("ok", `已标记无关并从列表移除：${sel.project_name || "该项目"}（可在「排除项」里恢复）`);
+          rerender();
+        } catch (e) {
+          b.disabled = false;
+          setFlash("err", `标记无关失败：${e}`);
+        }
+        return;
+      }
       const nodes = (sel.nodes || []);
       if (!nodes.length) { setFlash("err", "该项目没有公告条目可标记。"); return; }
       const verdict = b.dataset.ipMark;
       let ok = 0, fail = 0;
+      // v3.5.19（2026-12-19 用户：「标记无关后，这条从显示里直接移除，不再显示，
+      // 二次抓取到也不再显示」）：标记无关不能只写判定位——三件事必须一起做完，
+      // 少做一件用户看到的就是「点了没反应 / 过两天又回来了」：
+      //   ① 逐条判定（既有条目级链路，留痕）；
+      //   ② 卡片级登记：把**卡片聚合键**和该卡名下**全部公告 URL**（含转载副本）一起落库。
+      //      聚合键挡「同项目后续新公告重新长出来这张卡」，URL 挡「同一公告换了引擎键
+      //      （采购人缺失↔回填、项目名归一差异）后重抓复活」；
+      //   ③ 立刻重载 + 重渲染并清空选中：不等用户手动点「刷新」，卡当轮就从列表消失。
+      if (verdict === "excluded") {
+        b.disabled = true;
+        const urls = [];
+        const pushUrl = (u) => { const t = String(u || "").trim(); if (t && !urls.includes(t)) urls.push(t); };
+        for (const n of nodes) {
+          pushUrl(n.url);
+          for (const a of (n.alias_urls || [])) pushUrl(a);
+        }
+        for (const n of nodes) {
+          try { await window.__TAURI__.core.invoke("intel_set_verdict", { key: IP.itemKeyOf(n), verdict }); ok++; }
+          catch (_) { fail++; }
+        }
+        // 卡片身份必须用**聚合键**（`k:采购人|项目名`）：`project_key` 只是第一个引擎键的
+        // 别名（见 lib.rs card_with_ui_aliases），换了引擎键（采购人缺失↔回填）就复活。
+        const cardKey = String(sel.agg_key || sel.project_key || "").trim();
+        if (!cardKey) {
+          b.disabled = false;
+          setFlash("err", "标记无关失败：这张卡没有可登记的项目键（界面数据异常），请刷新后重试");
+          return;
+        }
+        try {
+          // 卡片级登记（写审计、可恢复）：键 + 公告 URL 两层一起交后端。
+          await window.__TAURI__.core.invoke("project_exclusion_record", {
+            projectKey: cardKey,
+            sourceType: "announcement",
+            reason: `标记无关（卡片级 · ${nodes.length} 条公告）`,
+            urls,
+          });
+        } catch (e) {
+          // 登记失败也如实说：判定位已写成，但「不再显示」这一半没落地。
+          b.disabled = false;
+          setFlash("err", `标记无关登记失败：${e}（条目判定已写入 ${ok} 条，本次不会从列表移除）`);
+          return;
+        }
+        IP.state.selected = "";
+        await IP.load();
+        setFlash("ok", `已标记无关并从列表移除，以后再次采集到也不会显示（可在「排除项」恢复）`);
+        rerender();
+        return;
+      }
       for (const n of nodes) {
         try { await window.__TAURI__.core.invoke("intel_set_verdict", { key: IP.itemKeyOf(n), verdict }); ok++; }
         catch (_) { fail++; }
       }
       // 2026-11-30 改版：verdict=core 的按钮文案已改为「转跟踪」——标记相关成功后，
       // 再把项目带入「跟踪」版块（data-view=project）建档显示（决策卡拍板）。
-      // 同名项目已存在时 project_create 返回重复错误，按已建档处理（不重复建）。
-      if (verdict === "core" && ok > 0) {
+      /* v3.5.21（用户 2026-12-19「转跟踪也不能正常新建，一并解决」）：有两处必须改。
+       *  ① 建档不能再拿**自然年**兜底：`new Date().getFullYear()` 是 2026，而跟踪页按界面财年
+       *    （`YEAR`，2027）查询——项目建出来却查不到，看起来就是「没建成」。统一用 `YEAR`。
+       *  ② 建档不能再被 `ok > 0` 挡住：标记成功数取决于「节点是否还在当前招标快照里」，
+       *    快照滚动后必然是 0，于是永远建不了档。逐条标记仍按尽力而为跑，建档单独走
+       *    `project_create_from_card`——它自带幂等（同卡片再点一次只会补里程碑、不重复建档），
+       *    并且会把旧版建在错财年的同名项目认领回来而不是另建一条。 */
+      if (verdict === "core") {
+        const cardKey = String(sel.agg_key || sel.project_key || "").trim();
+        const card = IP.todoCardOf(sel, cardKey);
         try {
-          await window.__TAURI__.core.invoke("project_create", {
-            draft: { name: sel.project_name, client: sel.org || null, area: sel.area || null, stage: null, owner: null, summary: null, start_date: null, expect_end_date: null },
-            year: new Date().getFullYear(),
+          const r = await window.__TAURI__.core.invoke("project_create_from_card", {
+            card,
+            year: Number(YEAR) || null,
+            actor: null,
           });
-          setFlash("ok", `转跟踪：已标记相关 ${ok} 条，并在「跟踪」版块建档「${sel.project_name}」`);
+          const pid = r && r.project && r.project.id ? "（编号 " + r.project.id.slice(0, 8) + "）" : "";
+          const msgs = [];
+          if (ok) msgs.push(`已标记相关 ${ok} 条`);
+          if (r && r.already_tracked) msgs.push(`该项目已在跟踪里，已补齐里程碑${r.backfilled ? "与财年" : ""}`);
+          else msgs.push(`已在「跟踪」版块建档「${sel.project_name}」${pid}（财年 ${r.fiscal_year}）`);
+          if (r && r.fiscal_year_realigned) msgs.push(`原错财年的记录已改到 ${r.fiscal_year}`);
+          setFlash("ok", `转跟踪：${msgs.join("；")}`);
+          if (window.__PV && typeof window.__PV.markDirty === "function") window.__PV.markDirty();
         } catch (e) {
-          const s = String(e);
-          if (s.includes("重复") || s.includes("已存在") || s.includes("Duplicate")) {
-            setFlash("ok", `转跟踪：已标记相关 ${ok} 条，「跟踪」版块已有同名项目，不再重复建档`);
-          } else {
-            setFlash("err", `标记相关成功 ${ok} 条，但建档失败：${s}`);
-          }
+          const s = String(e && e.message ? e.message : e);
+          // 已忽略（终态）与缺字段属于「用户可理解」的拒单，单独给话；其余按真实失败报。
+          if (s.includes("已忽略")) setFlash("err", `转跟踪失败：${s}`);
+          else if (s.includes("必填") || s.includes("空")) setFlash("err", `转跟踪失败：${s}`);
+          else setFlash("err", `转跟踪失败：${s}${ok ? `（已标记相关 ${ok} 条）` : ""}`);
         }
         return;
       }
+      // v3.5.19：excluded 已在上面提前返回，走到这里的只剩「转跟踪」（core）。
       setFlash(fail ? "err" : "ok",
-        `${verdict === "core" ? "转跟踪" : "标记无关"}：成功 ${ok} 条${fail ? `，失败 ${fail} 条（条目不在当前招标快照，需先刷新采集）` : ""}`);
+        `转跟踪：成功 ${ok} 条${fail ? `，失败 ${fail} 条（条目不在当前招标快照，需先刷新采集）` : ""}`);
     }));
 
     q("#ip-export")?.addEventListener("click", () => {
@@ -1301,6 +1569,74 @@
       });
     }));
 
+  };
+})();
+
+/* ── v3.5.4 · 项目级排除面板（A6）：可查 + 可恢复 ────────────────────────
+ *  存储侧判别位是 project_exclusion.source_type（'manual' | 'announcement'），
+ *  不以「无目标键」当哨兵值；审计列 actor / created_at / reason / restore_* 全部落库。
+ *  本面板只读列表 + 恢复，不提供删除（审计行不删，只置恢复位）。 */
+(function () {
+  const IP = window.__IP;
+  const esc = IP.esc;
+  const SRC_ZH = { manual: "手动建档", announcement: "公告聚合" };
+  const qall = (s) => Array.from(document.querySelectorAll(s));
+
+  function rowHtml(x) {
+    const active = !x.restored_at;
+    const restorable = active
+      ? `<button class="ip-btn--secondary ip-btn" data-excl-restore="${esc(x.project_key)}" style="padding:4px 8px;font-size:12px">恢复</button>`
+      : `<span style="font-size:12px;color:var(--ip-text-muted)">已于 ${esc(String(x.restored_at).slice(0, 10))} 恢复</span>`;
+    return `<tr style="border-top:1px solid var(--ip-border,#e5e7eb)">
+      <td style="padding:6px 8px;font-size:12px">${active ? "生效中" : "已恢复"}</td>
+      <td style="padding:6px 8px;font-size:12px">${esc(SRC_ZH[x.source_type] || x.source_type)}</td>
+      <td style="padding:6px 8px;font-size:12px;word-break:break-all">${esc(x.project_key)}</td>
+      <td style="padding:6px 8px;font-size:12px">${esc(x.reason)}</td>
+      <td style="padding:6px 8px;font-size:12px">${esc(x.actor)}<br><span style="color:var(--ip-text-muted)">${esc(String(x.created_at).slice(0, 19).replace("T", " "))}</span></td>
+      <td style="padding:6px 8px;font-size:12px">${restorable}</td>
+    </tr>`;
+  }
+
+  IP.openExclusionPanel = async function openExclusionPanel() {
+    IP.openModal(`<h3>项目级排除</h3>
+      <p style="font-size:12px;color:var(--ip-text-muted);margin:4px 0 10px">恢复只置恢复位，审计行不删；列表隐藏由排除登记驱动。</p>
+      <div id="ip-excl-body"><div class="ip-empty" style="padding:16px">读取中…</div></div>
+      <div style="display:flex;justify-content:flex-end;margin-top:12px">
+        <button class="ip-btn--secondary ip-btn" id="ip-excl-close">关闭</button>
+      </div>`);
+    document.querySelector("#ip-excl-close")?.addEventListener("click", () => IP.closeModal());
+    const load = async () => {
+      const host = document.querySelector("#ip-excl-body");
+      if (!host) return;
+      let rows = [], err = "";
+      try {
+        const r = await window.__TAURI__.core.invoke("project_exclusion_list", { includeRestored: true });
+        rows = (r && r.exclusions) || [];
+      } catch (e) { err = String(e); }
+      if (err) { host.innerHTML = `<div class="ip-empty" style="padding:16px">读取失败：${esc(err)}</div>`; return; }
+      if (!rows.length) { host.innerHTML = `<div class="ip-empty" style="padding:16px">还没有任何项目级排除记录。</div>`; return; }
+      host.innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:12px">
+        <thead><tr style="text-align:left;color:var(--ip-text-muted)">
+          <th style="padding:4px 8px">状态</th><th style="padding:4px 8px">来源</th>
+          <th style="padding:4px 8px">项目键</th><th style="padding:4px 8px">原因</th>
+          <th style="padding:4px 8px">操作人 / 时间</th><th style="padding:4px 8px"></th>
+        </tr></thead><tbody>${rows.map(rowHtml).join("")}</tbody></table>`;
+      qall("[data-excl-restore]").forEach((b) => b.addEventListener("click", async () => {
+        b.disabled = true;
+        try {
+          await window.__TAURI__.core.invoke("project_exclusion_restore", {
+            projectKey: b.dataset.exclRestore, reason: "界面恢复",
+          });
+          await IP.load();
+          if (window.__ipRenderIntel) window.__ipRenderIntel("reflow");
+          await load();   // 面板自身刷新（恢复后该行变「已恢复」）
+        } catch (e) {
+          b.disabled = false;
+          IP.state.flash = { tone: "err", text: "恢复失败：" + e };
+        }
+      }));
+    };
+    await load();
   };
 })();
 
