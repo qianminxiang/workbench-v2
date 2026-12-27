@@ -2126,9 +2126,11 @@ mod tests {
         let http = MockHttp { responses: BTreeMap::from([("gov.cn".to_string(), Ok(empty))]), calls: Default::default() };
         let sleeper = NoSleep;
         let (results, _) = run_daily_at(&mut st, &http, &sleeper, "2026-10-28", "2026-07-28", "2026-10-28", "2026-10-29T02:00:00Z");
-        let ok = results.iter().find(|r| r.site_id == "luan").unwrap();
+        // v3.5.4：run_daily 只跑白名单，故挑白名单内的滁州（Epoint 站）作成功样本；
+        // 阜阳已不在白名单（2026-12-27 实测端点 502），不能再用它断言"成功落诊断"。
+        let ok = results.iter().find(|r| r.site_id == "chuzhou").unwrap();
         assert_eq!(ok.status, FetchStatus::Ok);
-        let row = &st.sites["fuyang"];
+        let row = &st.sites["chuzhou"];
         assert_eq!(row.diags.len(), 1);
         assert_eq!(row.diags[0].kind, "成功");
         assert_eq!(row.diags[0].ts, "2026-10-29T02:00:00Z");
@@ -2149,7 +2151,7 @@ mod tests {
         for i in 0..5 {
             run_daily_at(&mut st, &http, &sleeper, "2026-10-28", "2026-07-28", "2026-10-28", &format!("2026-10-29T0{}:00:00Z", i));
         }
-        let row = &st.sites["fuyang"];
+        let row = &st.sites["chuzhou"];
         assert_eq!(row.diags.len(), DIAG_KEEP);
         assert_eq!(row.diags[2].ts, "2026-10-29T04:00:00Z", "最后一条应是最近那轮");
     }
@@ -2354,7 +2356,9 @@ mod tests {
         // 首发闸门：18 个排期源里只开实测通过的 12 个，其余默认禁用。
         assert_eq!(connected, 12, "首发只开白名单 12 源");
         assert_eq!(RELEASE_ENABLED_SITES.len(), 12);
-        assert_eq!(release_disabled_sites().len(), 18 - 12, "18 排期源中 6 个未开启");
+        // 18 条注册表里只有 16 条属"排期档"（ccgp 人工通道 / deal_ggzy 不可行进调度之外），
+        // 白名单开 12 条 → 未开启 4 条：省级 2（ggzy_ah / huicaiyun）+ 阜阳 / 淮南交易平台。
+        assert_eq!(release_disabled_sites().len(), 16 - 12, "16 排期源中 4 个未开启");
         assert_eq!(SITE_REGISTRY.iter().filter(|s| s.tier == Tier::CityBatch1).count(), 2);
         assert_eq!(SITE_REGISTRY.iter().filter(|s| s.tier == Tier::CityBatch2).count(), 5);
         assert_eq!(SITE_REGISTRY.iter().filter(|s| s.tier == Tier::GovAgri).count(), 7, "皖北七市农业农村局农场采购源");
