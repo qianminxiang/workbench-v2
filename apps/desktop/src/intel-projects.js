@@ -685,16 +685,21 @@
     }
     // v3.5.2：线索区挂在主从双栏下方（折叠区，默认收起）——旧「线索转待办」面板退役后的承接处。
     //  放在 .ip-wrap 之外：网格仍是 340px + 自适应两列，不因线索区被挤成三列（不破坏方案 A）。
-    return themed() + inner + leadsSection() + `<div class="ip-filterslot">${filterBar()}</div></div>`;
+    // v3.6.2：阶段筛选条由页面底部提升为**顶部通栏**——排在主从双栏之前、横跨整个版块，
+    //  置顶吸附；原先夹在线索折叠区下方（滚到底才看得见），与「筛选决定看哪些项目」的用法不符。
+    return themed() + filterBar() + inner + leadsSection() + `</div>`;
   };
 
+  /** 顶部通栏：阶段筛选（全部 + 六段）+ 视图操作（切暗色 / 刷新）。 */
   function filterBar() {
     const s = st();
-    return `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:10px 2px 0;font-size:12px;color:var(--ip-text-muted)">
-      <span>阶段筛选</span>
-      <button class="ip-navchip" data-ip-filter="" aria-pressed="${!s.stageFilter}">全部</button>
-      ${IP.STAGES.map((d) => `<button class="ip-navchip" data-ip-filter="${esc(d.key)}" aria-pressed="${s.stageFilter === d.key}">${esc(d.short)}</button>`).join("")}
-      <span style="flex:1"></span>
+    return `<div class="ip-topbar" role="toolbar" aria-label="阶段筛选与视图操作">
+      <span class="ip-topbar__label">阶段筛选</span>
+      <div class="ip-topbar__chips" role="group" aria-label="阶段筛选">
+        <button class="ip-navchip" data-ip-filter="" aria-pressed="${!s.stageFilter}">全部</button>
+        ${IP.STAGES.map((d) => `<button class="ip-navchip" data-ip-filter="${esc(d.key)}" aria-pressed="${s.stageFilter === d.key}">${esc(d.short)}</button>`).join("")}
+      </div>
+      <span class="ip-topbar__spacer"></span>
       <button class="ip-navchip" id="ip-theme">${s.theme === "dark" ? "切浅色" : "切暗色"}</button>
       <button class="ip-navchip" id="ip-reload2">刷新</button>
     </div>`;

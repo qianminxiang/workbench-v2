@@ -945,6 +945,22 @@ tr:hover td { background: color-mix(in srgb, var(--bg-card) 94%, var(--border-de
 
 /* ══ 布局：方案 A 主从双栏 ══ */
 .ip-scope { color: var(--ip-text-primary); }
+/* v3.6.2 · 阶段筛选顶部通栏：横跨版块全宽、置顶吸附；
+   与 .ip-wrap 同为 6px 圆角、卡片底色，视觉上属于版块头而不是页面尾部。 */
+.ip-topbar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  background: var(--ip-card);
+  border: 1px solid var(--ip-border-card);
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--ip-text-muted);
+  position: sticky; top: 0; z-index: 6;
+}
+.ip-topbar__label { flex: none; white-space: nowrap; }
+.ip-topbar__chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.ip-topbar__spacer { flex: 1 1 auto; }
 .ip-wrap {
   display: grid;
   grid-template-columns: 340px minmax(0, 1fr);   /* 规格 §4：左栏 340px 固定宽，右栏自适应 */
